@@ -1,0 +1,100 @@
+{% extends 'admin_base.html' %}
+{% block title %}Pickup Capacity • MIT BITE{% endblock %}
+{% block content %}
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">SLOT CAPACITY</div>
+    <h1>Pickup Capacity</h1>
+    <p>Configure 15-minute pickup slots ({{ config.opens }}–{{ config.closes }} IST) for today and tomorrow.</p>
+  </div>
+  <div class="date-switcher" role="navigation" aria-label="Select schedule date">
+    <a class="button {{ 'primary' if selected_date == today_date else 'secondary' }}" href="{{ url_for('admin.capacity', date=today_date) }}">Today ({{ today_date }})</a>
+    <a class="button {{ 'primary' if selected_date == tomorrow_date else 'secondary' }}" href="{{ url_for('admin.capacity', date=tomorrow_date) }}">Tomorrow ({{ tomorrow_date }})</a>
+  </div>
+</header>
+
+<form class="panel form-stack admin-section capacity-default-form" method="post" action="{{ url_for('admin.capacity') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="default">
+  <input type="hidden" name="date" value="{{ selected_date }}">
+  <div class="capacity-default-row">
+    <div>
+      <h2>Default slot capacity &amp; ordering status</h2>
+      <p class="muted">Default limit applies to every slot without a custom override. Pause ordering during kitchen surges or maintenance.</p>
+    </div>
+    <div class="capacity-default-controls">
+      <label>Default orders per slot
+        <input type="number" name="capacity" min="1" max="100" value="{{ config.capacity }}" required>
+      </label>
+      <label class="check">
+        <input type="checkbox" name="paused" {% if config.paused %}checked{% endif %}>
+        Pause new orders
+      </label>
+      <button type="submit" class="button primary">Save defaults</button>
+    </div>
+  </div>
+</form>
+
+<p class="notice admin-section" role="note">
+  Lowering slot capacity or closing a slot only prevents new student checkouts — already-accepted orders stay active in the <a class="text-link" href="{{ url_for('admin.kitchen', date=selected_date) }}">Kitchen Queue</a>.
+</p>
+
+<section class="panel">
+  <div class="panel-heading">
+    <h2>Schedule for {{ selected_date }} (IST)</h2>
+  </div>
+  {% if slots %}
+  <div class="table-scroll">
+    <table class="capacity-table">
+      <thead>
+        <tr>
+          <th>Slot (IST)</th>
+          <th>Booked</th>
+          <th>Effective capacity</th>
+          <th>Available</th>
+          <th>Status</th>
+          <th>Slot override</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for slot in slots %}
+        <tr class="{% if slot.is_past %}slot-row-past{% endif %}">
+          <td><strong>{{ slot.time_label }}</strong></td>
+          <td>{{ slot.used }}</td>
+          <td>
+            {{ slot.capacity }}
+            {% if slot.custom_capacity is not none %}<small class="muted">(Custom)</small>{% endif %}
+          </td>
+          <td>{{ slot.available_places }}</td>
+          <td>
+            {% set badge_cls = {'Open': 'slot-status-open', 'Filling up': 'slot-status-filling', 'Full': 'slot-status-full', 'Closed': 'slot-status-closed', 'Past': 'slot-status-past'}.get(slot.status, '') %}
+            <span class="status-pill {{ badge_cls }}">{{ slot.status }}</span>
+          </td>
+          <td>
+            {% if not slot.is_past %}
+            <form method="post" action="{{ url_for('admin.capacity') }}" class="slot-inline-form">
+              <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+              <input type="hidden" name="action" value="slot">
+              <input type="hidden" name="date" value="{{ selected_date }}">
+              <input type="hidden" name="starts" value="{{ slot.starts }}">
+              <input type="number" name="capacity" min="0" max="100" value="{{ slot.custom_capacity if slot.custom_capacity is not none else '' }}" placeholder="{{ config.capacity }}" aria-label="Custom capacity for {{ slot.time_label }}">
+              <select name="closed" aria-label="Availability for {{ slot.time_label }}">
+                <option value="0" {% if not slot.closed %}selected{% endif %}>Open</option>
+                <option value="1" {% if slot.closed %}selected{% endif %}>Closed</option>
+              </select>
+              <button type="submit" class="button secondary button-sm">Save</button>
+            </form>
+            {% else %}
+            <span class="muted">Past slot</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No pickup slots generated for {{ selected_date }}.</p>
+  {% endif %}
+</section>
+{% endblock %}

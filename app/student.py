@@ -4,10 +4,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import click
-from flask import Blueprint, abort, jsonify, render_template, request, session, url_for
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from flask.cli import with_appcontext
 
-from . import IST, STAGES, TERMINAL, db, now, settings
+from . import IST, LABELS, STAGES, TERMINAL, audit_log, check_rate_limit, db, now, settings, timestamp
 from .data import MENU
 from .accounts import guest_key
 
@@ -23,34 +23,136 @@ def menu_items():
             FROM order_items i JOIN orders o ON o.id=i.order_id
             WHERE o.status='Collected' GROUP BY i.item_id
         ) p ON m.id=p.item_id
-        WHERE m.archived=0 ORDER BY c.id,m.id
+        WHERE m.archived=0 ORDER BY m.category_id, m.id
     """).fetchall()
 
 
-def pickup_slots(config, prep, clock):
-    if config['paused']:
+def _window_conflicts(item_windows, win_start, win_end, any_slot_fits):
+    """Identify items responsible for incompatible or unfulfillable serving windows."""
+    if not item_windows:
         return []
+    conflicts = []
+    seen = set()
+    if win_start > win_end:
+        for i, (id_a, name_a, start_a, end_a) in enumerate(item_windows):
+            for j, (_, _, start_b, end_b) in enumerate(item_windows):
+                if i != j and max(start_a, start_b) > min(end_a, end_b):
+                    if id_a not in seen:
+                        seen.add(id_a)
+                        conflicts.append({'id': id_a, 'name': name_a, 'serving_start': start_a, 'serving_end': end_a})
+                    break
+    if not conflicts and (win_start > win_end or not any_slot_fits):
+        for item_id, name, s_start, s_end in item_windows:
+            if s_start == win_start or s_end == win_end:
+                if item_id not in seen:
+                    seen.add(item_id)
+                    conflicts.append({'id': item_id, 'name': name, 'serving_start': s_start, 'serving_end': s_end})
+    return conflicts
+
+
+def pickup_slots(config, prep, clock, item_windows=None):
+    effective_prep = max(config['prep'], prep)
+    if item_windows:
+        win_start = max(w[2] for w in item_windows)
+        win_end = min(w[3] for w in item_windows)
+    else:
+        win_start = config['opens']
+        win_end = config['closes']
+
+    if config['paused']:
+        window_compatible = win_start <= win_end
+        conflicts = _window_conflicts(item_windows, win_start, win_end, True) if not window_compatible else []
+        return {
+            'slots': [],
+            'timeline': [],
+            'prep': effective_prep,
+            'window_compatible': window_compatible,
+            'window_start': win_start,
+            'window_end': win_end,
+            'conflicts': conflicts,
+            'recommended_slot': None,
+        }
+
     start = datetime.fromisoformat(f"{clock.date()}T{config['opens']}").replace(tzinfo=IST)
     close = datetime.fromisoformat(f"{clock.date()}T{config['closes']}").replace(tzinfo=IST)
     interval = timedelta(minutes=config['duration'])
-    earliest = clock + timedelta(minutes=max(config['prep'], prep))
+    earliest = clock + timedelta(minutes=effective_prep)
     booked = {
         row['starts']: row for row in db().execute("""
-            SELECT p.starts,p.closed,COUNT(o.id) AS used FROM pickup_slots p
+            SELECT p.starts, p.closed, COALESCE(p.capacity, ?) AS slot_cap, COUNT(o.id) AS used
+            FROM pickup_slots p
             LEFT JOIN orders o ON o.slot=p.starts AND o.status NOT IN ('Cancelled','Rejected')
             WHERE substr(p.starts,1,10) BETWEEN ? AND ? GROUP BY p.starts
-        """, (str(clock.date()), str(clock.date()+timedelta(days=1))))
+        """, (config['capacity'], str(clock.date()), str(clock.date() + timedelta(days=1))))
     }
-    slots = []
+
+    has_valid_range = win_start <= win_end
+    any_slot_fits = False
+    timeline = []
     for day in range(2):
+        day_label = 'Today' if day == 0 else 'Tomorrow'
         cursor = start + timedelta(days=day)
         while cursor < close + timedelta(days=day):
-            key = cursor.isoformat(timespec='minutes')
-            record = booked.get(key)
-            if cursor >= earliest and (not record or (not record['closed'] and record['used'] < config['capacity'])):
-                slots.append({'value': key, 'label': cursor.strftime('%d %b · %I:%M %p').lstrip('0')})
+            if cursor >= earliest:
+                key = cursor.isoformat(timespec='minutes')
+                record = booked.get(key)
+                slot_cap = record['slot_cap'] if record else config['capacity']
+                used = record['used'] if record else 0
+                remaining = max(0, slot_cap - used)
+                slot_hhmm = cursor.strftime('%H:%M')
+                in_window = (not item_windows) or (has_valid_range and win_start <= slot_hhmm <= win_end)
+                if in_window:
+                    any_slot_fits = True
+                if record and record['closed']:
+                    status_code, status_label, selectable = 'closed', 'Closed', False
+                elif not in_window:
+                    status_code, status_label, selectable = 'window_incompatible', 'Outside item window', False
+                elif remaining <= 0:
+                    status_code, status_label, selectable = 'full', 'Full', False
+                elif remaining <= max(1, slot_cap // 3):
+                    status_code, status_label, selectable = 'filling', 'Filling up', True
+                else:
+                    status_code, status_label, selectable = 'available', 'Available', True
+                time_label = cursor.strftime('%I:%M %p').lstrip('0')
+                label = cursor.strftime('%d %b · %I:%M %p').lstrip('0')
+                timeline.append({
+                    'value': key,
+                    'date': str(cursor.date()),
+                    'day_label': day_label,
+                    'time_label': time_label,
+                    'label': label,
+                    'used': used,
+                    'capacity': slot_cap,
+                    'remaining': remaining,
+                    'status': status_code,
+                    'status_label': status_label,
+                    'selectable': selectable,
+                    'recommended': False,
+                })
             cursor += interval
-    return slots
+
+    window_compatible = has_valid_range and (any_slot_fits or not timeline)
+    conflicts = [] if window_compatible else _window_conflicts(item_windows, win_start, win_end, any_slot_fits)
+
+    slots = []
+    recommended_slot = None
+    for entry in timeline:
+        if entry['selectable']:
+            if recommended_slot is None:
+                entry['recommended'] = True
+                recommended_slot = entry['value']
+            slots.append({'value': entry['value'], 'label': entry['label']})
+
+    return {
+        'slots': slots,
+        'timeline': timeline,
+        'prep': effective_prep,
+        'window_compatible': window_compatible,
+        'window_start': win_start,
+        'window_end': win_end,
+        'conflicts': conflicts,
+        'recommended_slot': recommended_slot,
+    }
 
 
 def order_details(reference):
@@ -106,8 +208,24 @@ def slots():
             raise ValueError
     except ValueError:
         abort(400, 'Invalid preparation duration.')
+    item_windows = None
+    items_param = request.args.get('items', '').strip()
+    if items_param:
+        raw_ids = [part.strip() for part in items_param.split(',') if part.strip()]
+        if len(raw_ids) > 50 or any(not re.fullmatch(r'[1-9][0-9]{0,17}', part) for part in raw_ids):
+            abort(400, 'Invalid menu item selection.')
+        unique_ids = list(dict.fromkeys(int(part) for part in raw_ids))
+        if unique_ids:
+            placeholders = ','.join('?' for _ in unique_ids)
+            rows = db().execute(
+                f'SELECT id, name, prep, serving_start, serving_end FROM menu WHERE archived=0 AND id IN ({placeholders})',
+                unique_ids,
+            ).fetchall()
+            if rows:
+                prep = min(120, max(prep, *(row['prep'] for row in rows)))
+                item_windows = [(row['id'], row['name'], row['serving_start'], row['serving_end']) for row in rows]
     config = settings()
-    return jsonify(slots=pickup_slots(config, prep, now()), prep=max(config['prep'], prep))
+    return jsonify(**pickup_slots(config, prep, now(), item_windows=item_windows))
 
 
 def save_order(connection, guest, usn, notes, slot, request_key, items, created, demo=0):
@@ -160,6 +278,13 @@ def place_order():
         if prior:
             reference = prior['reference']
         else:
+            customer = session.get('customer')
+            rl_identity = (
+                f'customer:{customer}'
+                if customer is not None
+                else (session.get('guest_key') or request.remote_addr or 'unknown')
+            )
+            check_rate_limit(connection, 'orders', rl_identity, 30, 60)
             items = []
             for item_id, quantity in quantities.items():
                 item = connection.execute('SELECT * FROM menu WHERE id=?',
@@ -168,14 +293,71 @@ def place_order():
                     abort(400, f"{item['name'] if item else 'An item'} has insufficient stock or is unavailable.")
                 items.append((item, quantity))
             clock = now()
-            if slot not in {entry['value'] for entry in pickup_slots(settings(), max(i['prep'] for i, _ in items), clock)}:
+            item_windows = [(item['id'], item['name'], item['serving_start'], item['serving_end']) for item, _ in items]
+            slot_info = pickup_slots(settings(), max(i['prep'] for i, _ in items), clock, item_windows=item_windows)
+            if not slot_info['window_compatible']:
+                conflict_names = ', '.join(conflict['name'] for conflict in slot_info['conflicts'])
+                abort(400, (
+                    f'Selected items have incompatible serving windows ({conflict_names}).'
+                    if conflict_names else 'Selected items have incompatible serving windows.'
+                ))
+            if slot not in {entry['value'] for entry in slot_info['slots']}:
+                matching = next((entry for entry in slot_info['timeline'] if entry['value'] == slot), None)
+                if matching and matching['status'] == 'window_incompatible':
+                    abort(400, f"That pickup time is outside the serving window ({slot_info['window_start']}–{slot_info['window_end']}).")
                 abort(400, 'That pickup time is unavailable. Choose another slot.')
             reference, order_id = save_order(connection, guest, usn.upper(), notes, slot, key, items,
-                                      clock.isoformat(timespec='seconds'))
-            customer = session.get('customer')
+                                             clock.isoformat(timespec='seconds'))
             connection.execute('INSERT INTO order_owners VALUES(?,?,?)',
                                (order_id, customer, None if customer else guest_key()))
+            actor_type = 'customer' if customer is not None else 'guest'
+            actor_label = session.get('username') or 'guest'
+            audit_log(connection, actor_type, customer, actor_label, 'order.placed', 'order', order_id,
+                      f'token=MIT-{order_id:04d} slot={slot}')
     return jsonify(url=url_for('student.receipt', reference=reference))
+
+
+def _cancel_order(reference):
+    order, _, _ = order_details(reference)
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        current = connection.execute('SELECT * FROM orders WHERE id=?', (order['id'],)).fetchone()
+        if not current or current['status'] != 'Placed':
+            abort(400, 'Only orders in Placed status can be cancelled.')
+        created = timestamp()
+        if not current['demo']:
+            items = connection.execute('SELECT item_id, quantity FROM order_items WHERE order_id=?',
+                                       (current['id'],)).fetchall()
+            for item in items:
+                connection.execute('UPDATE menu SET stock=stock+? WHERE id=?', (item['quantity'], item['item_id']))
+                connection.execute(
+                    "INSERT INTO inventory(item_id,order_id,delta,reason,created) VALUES(?,?,?,'Restored',?)",
+                    (item['item_id'], current['id'], item['quantity'], created),
+                )
+        connection.execute("UPDATE orders SET status='Cancelled' WHERE id=?", (current['id'],))
+        connection.execute("INSERT INTO status_history(order_id,status,created) VALUES(?,'Cancelled',?)",
+                           (current['id'], created))
+        customer = session.get('customer')
+        actor_type = 'customer' if customer is not None else 'guest'
+        actor_label = session.get('username') or 'guest'
+        audit_log(connection, actor_type, customer, actor_label, 'order.cancelled', 'order', current['id'],
+                  f"token={current['token']}")
+
+
+@student.post('/order/<reference>/cancel')
+def cancel_order(reference):
+    _cancel_order(reference)
+    flash('Order cancelled.')
+    next_url = request.form.get('next')
+    target = '/my-orders' if next_url == '/my-orders' else url_for('student.receipt', reference=reference)
+    return redirect(target, code=303)
+
+
+@student.post('/api/order/<reference>/cancel')
+def api_cancel_order(reference):
+    _cancel_order(reference)
+    return jsonify(status='Cancelled', label=LABELS.get('Cancelled', 'Cancelled'), can_cancel=False)
 
 
 @student.get('/order/<reference>')
@@ -193,7 +375,13 @@ def track(reference):
 @student.get('/api/order/<reference>')
 def status(reference):
     order, _, history = order_details(reference)
-    return jsonify(status=order['status'], history=[dict(row) for row in history])
+    return jsonify(
+        status=order['status'],
+        label=LABELS.get(order['status'], order['status']),
+        can_cancel=order['status'] == 'Placed',
+        refreshed_at=now().strftime('%I:%M:%S %p IST').lstrip('0'),
+        history=[dict(row) for row in history],
+    )
 
 
 @click.command('seed-demo')
@@ -207,15 +395,16 @@ def seed_demo():
         for category, entries in MENU.items():
             connection.execute('INSERT OR IGNORE INTO categories(name) VALUES(?)', (category,))
             category_id = connection.execute('SELECT id FROM categories WHERE name=?', (category,)).fetchone()[0]
-            for name, description, price, image in entries:
+            for name, description, price, image, portion, serving_start, serving_end in entries:
                 filename = f'{image}.webp'
                 if not (assets / filename).exists():
                     filename = 'fallback.svg'
                 connection.execute("""
-                    INSERT OR IGNORE INTO menu(category_id,name,description,price,image,stock,special)
-                    VALUES(?,?,?,?,?,?,?)
+                    INSERT OR IGNORE INTO menu(category_id,name,description,price,image,stock,special,portion,serving_start,serving_end)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)
                 """, (category_id, name, description, price * 100, filename,
-                      0 if name == 'Badam Milk' else 40, int(name in ('Masala Dosa', 'Pav Bhaji Combo'))))
+                      0 if name == 'Badam Milk' else 40, int(name in ('Masala Dosa', 'Pav Bhaji Combo')),
+                      portion, serving_start, serving_end))
         sample_time = (now() - timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
         for number, name in enumerate(('Masala Dosa', 'Idli & Chutney', 'Punjabi Samosa', 'Filter Coffee')):
             key = f'seed-demo-{number}'

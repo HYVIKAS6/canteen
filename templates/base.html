@@ -5,8 +5,10 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token() }}">
 <title>{% block title %}MIT BITE • Campus Canteen{% endblock %}</title>
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/site.css') }}">
-<script defer src="{{ url_for('static', filename='js/site.js') }}"></script>
+{% block extra_head %}{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='js/site.js') }}"></script>{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
 <a class="skip" href="#content">Skip to content</a>
@@ -16,9 +18,9 @@
 <nav aria-label="Main navigation">
 <a href="{{ url_for('student.home') }}" {% if request.endpoint=='student.home' %}aria-current="page"{% endif %}>Home</a>
 <a href="{{ url_for('student.menu') }}" {% if request.endpoint=='student.menu' %}aria-current="page"{% endif %}>Menu</a>
-<a href="/my-orders">My orders</a>{% if not session.get("customer") %}<a href="/account/login">Sign in</a>{% endif %}
+<a href="/my-orders" {% if request.path=='/my-orders' %}aria-current="page"{% endif %}>My orders</a>{% if not session.get("customer") %}<a href="/account/login" {% if request.path.startswith('/account/') %}aria-current="page"{% endif %}>Sign in</a>{% endif %}
 </nav>
-<a class="cart-link" href="{{ url_for('student.checkout') }}">{{ icon('cart',17) }} <span>My cart</span><b data-cart-count>0</b></a>
+<a class="cart-link" href="{{ url_for('student.checkout') }}" {% if request.endpoint=='student.checkout' %}aria-current="page"{% endif %}>{{ icon('cart',17) }} <span>My cart</span><b data-cart-count>0</b></a>
 </div></header>
 {% endblock %}
 <main id="content" {% block main_class %}{% endblock %}>

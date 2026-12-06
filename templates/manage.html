@@ -1,10 +1,87 @@
 {% extends 'admin_base.html' %}
 {% block title %}Menu and stock • MIT BITE{% endblock %}
 {% block content %}
-<header class="admin-heading"><div><h1>Menu & stock</h1><p>Manage food details, prices and available portions.</p></div><a class="button primary" href="{{ url_for('admin.edit_menu') }}">{{ icon('plus',18) }} Add item</a></header>
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">INVENTORY &amp; CATALOG</div>
+    <h1>Menu &amp; stock</h1>
+    <p>Manage food details, portions, serving windows, prices, and available stock.</p>
+  </div>
+  <a class="button primary" href="{{ url_for('admin.edit_menu') }}">{{ icon('plus', 18) }} Add item</a>
+</header>
 <section class="panel">
-{% if items %}<div class="table-scroll"><table><thead><tr><th>Item</th><th>Category</th><th>Price</th><th>Stock</th><th>Preparation</th><th>Availability</th><th></th></tr></thead>
-<tbody>{% for item in items %}<tr><td><span class="item-cell"><img width="44" height="44" loading="lazy" src="{{ item_image(item.image) }}" alt=""><strong>{{ item.name }}</strong></span></td><td>{{ item.category }}</td><td>{{ item.price|money }}</td><td>{{ item.stock }}{% if item.stock<=item.low_stock %} <small class="low-stock">Low</small>{% endif %}</td><td>{{ item.prep }} min</td><td>{{ 'Archived' if item.archived else ('Unavailable' if not item.available else ('Sold out' if not item.stock else 'Available')) }}</td><td><a class="text-link" href="{{ url_for('admin.edit_menu',item_id=item.id) }}" aria-label="Edit {{ item.name }}">Edit</a></td></tr>{% endfor %}</tbody></table></div>
-{% else %}<p class="empty">The menu is empty. Run the demo seed command to add the starter categories and menu.</p>{% endif %}
+  {% if items %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Item</th>
+          <th>Category</th>
+          <th>Portion</th>
+          <th>Serving window</th>
+          <th>Price</th>
+          <th>Stock</th>
+          <th>Prep</th>
+          <th>Availability</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td>
+            <span class="item-cell">
+              <img width="44" height="44" loading="lazy" src="{{ item_image(item.image) }}" alt="">
+              <span>
+                <strong>{{ item.name }}</strong>
+                {% if item.special %}<small class="special-tag">Special</small>{% endif %}
+              </span>
+            </span>
+          </td>
+          <td>{{ item.category }}</td>
+          <td>{{ item.portion if (item is mapping and 'portion' in item) or (item.keys is defined and 'portion' in item.keys()) else '1 serving' }}</td>
+          <td>
+            {% set s_start = item.serving_start if (item is mapping and 'serving_start' in item) or (item.keys is defined and 'serving_start' in item.keys()) else '08:00' %}
+            {% set s_end = item.serving_end if (item is mapping and 'serving_end' in item) or (item.keys is defined and 'serving_end' in item.keys()) else '17:00' %}
+            <span class="muted">{{ s_start }}–{{ s_end }}</span>
+          </td>
+          <td>{{ item.price|money }}</td>
+          <td>
+            {{ item.stock }}
+            {% if item.stock <= item.low_stock %}<small class="low-stock">Low</small>{% endif %}
+          </td>
+          <td>{{ item.prep }} min</td>
+          <td>
+            {% if item.archived %}
+            <span class="status-pill state-cancelled">Archived</span>
+            {% elif not item.available %}
+            <span class="status-pill state-rejected">Unavailable</span>
+            {% elif not item.stock %}
+            <span class="status-pill state-placed">Sold out</span>
+            {% else %}
+            <span class="status-pill">Available</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="row-actions">
+              {% if not item.archived %}
+              <form method="post" action="/admin/menu/{{ item.id }}/toggle" class="inline-form">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <button type="submit" class="button secondary button-sm">
+                  {{ 'Mark sold out' if item.available else 'Mark available' }}
+                </button>
+              </form>
+              {% endif %}
+              <a class="text-link" href="{{ url_for('admin.edit_menu', item_id=item.id) }}" aria-label="Edit {{ item.name }}">Edit</a>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">The menu is empty. Run the demo seed command to add the starter categories and menu.</p>
+  {% endif %}
 </section>
 {% endblock %}
