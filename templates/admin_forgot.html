@@ -1,0 +1,34 @@
+{% extends 'base.html' %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">{% endblock %}
+{% block title %}Forgot password • MIT BITE{% endblock %}
+{% block body_class %}login-body{% endblock %}
+{% block header %}{% endblock %}
+{% block footer %}{% endblock %}
+{% block content %}
+<div class="shell login-wrap">
+  <article class="panel login-panel">
+    <a class="brand" href="{{ url_for('student.home') }}"><span class="brand-mark">{{ icon('brand', 22) }}</span> MIT<span class="brand-accent">BITE</span></a>
+    <h1>Forgot password</h1>
+    <p class="muted">Enter your staff username or verified recovery Gmail to receive reset instructions.</p>
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+    <form class="form-stack" method="post" action="/admin/forgot-password">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label>Username or Gmail
+        <input name="identifier" required autocomplete="username" maxlength="120" placeholder="username or staff@gmail.com" value="{{ identifier if identifier is defined else '' }}">
+      </label>
+      <button type="submit" class="button primary wide">Send reset instructions {{ icon('arrow', 18) }}</button>
+    </form>
+    <section class="recovery-card" aria-label="CLI recovery instructions">
+      <strong>Admin without a verified recovery email?</strong>
+      <p class="muted">A VM operator with server access can reset any admin or staff password directly from the application directory:</p>
+      <code>flask --app run reset-admin-password &lt;username&gt;</code>
+    </section>
+    <div class="login-links">
+      <a class="text-link" href="{{ url_for('admin.login') }}">← Back to staff sign-in</a>
+      <a class="text-link" href="{{ url_for('student.home') }}">Student portal</a>
+    </div>
+  </article>
+</div>
+{% endblock %}
+{% block scripts %}{% endblock %}

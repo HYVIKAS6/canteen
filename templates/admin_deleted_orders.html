@@ -1,0 +1,61 @@
+{% extends 'admin_base.html' %}
+{% block title %}Deleted Orders • MIT BITE{% endblock %}
+{% block content %}
+{% set deleted_rows = orders if orders is defined else (deleted_orders if deleted_orders is defined else []) %}
+
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">AUDIT ARCHIVE</div>
+    <h1>Deleted Orders</h1>
+    <p>Admin-only archive of soft-deleted orders, payment dispositions, deletion reasons, and responsible admins.</p>
+  </div>
+  <a class="button secondary" href="{{ url_for('admin.orders_list') }}">← Back to Orders &amp; Delete</a>
+</header>
+
+<section class="panel">
+  {% if deleted_rows %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Token</th>
+          <th>Student name &amp; USN</th>
+          <th>Total</th>
+          <th>Payment status &amp; disposition</th>
+          <th>Delete reason</th>
+          <th>Deleted at</th>
+          <th>Deleted by</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for order in deleted_rows %}
+        {% set pay_status = (order.payment_status if order.payment_status is defined and order.payment_status else 'awaiting_payment')|lower %}
+        {% set is_reported = pay_status in ('reported_paid', 'reported', 'pending_verification', 'submitted') %}
+        {% set pay_label = 'Paid' if pay_status == 'paid' else ('Payment reported — awaiting verification' if is_reported else ('Payment failed' if pay_status == 'failed' else 'Awaiting payment')) %}
+        {% set pay_cls = 'pay-paid' if pay_status == 'paid' else ('pay-reported' if is_reported else 'pay-unpaid') %}
+        {% set disp = order.payment_disposition if order.payment_disposition is defined and order.payment_disposition else '' %}
+        {% set reason = order.delete_reason if order.delete_reason is defined and order.delete_reason else (order.deleted_reason if order.deleted_reason is defined and order.deleted_reason else '') %}
+        <tr>
+          <td><strong>{{ order.token }}</strong></td>
+          <td>
+            {{ order.guest }}<br>
+            <small class="muted">{{ order.usn }}</small>
+          </td>
+          <td>{{ order.total_label if order.total_label is defined else order.total|money }}</td>
+          <td>
+            <span class="status-pill {{ pay_cls }}">{{ pay_label }}</span>
+            {% if disp %}<br><small class="muted">Disposition: {{ disp }}</small>{% endif %}
+          </td>
+          <td>{{ reason if reason else '—' }}</td>
+          <td>{{ order.deleted_at if order.deleted_at is defined and order.deleted_at else '—' }}</td>
+          <td>{{ order.deleted_by_name if order.deleted_by_name is defined and order.deleted_by_name else (order.deleted_by if order.deleted_by is defined else '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No deleted orders have been recorded.</p>
+  {% endif %}
+</section>
+{% endblock %}

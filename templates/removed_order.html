@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% block title %}Order removed • MIT BITE{% endblock %}
+{% block content %}
+<section class="shell ticket-wrap">
+<article class="panel form-stack removed-order-card">
+<div class="removed-icon">{{ icon('alert', 34) }}</div>
+<div class="eyebrow">ORDER STATUS</div>
+<h1>Order removed by canteen admin.</h1>
+<p class="muted">This order is no longer active in the canteen queue and has been removed by the canteen administrator. Any questions can be checked at the canteen counter.</p>
+<div class="receipt-actions">
+<a class="button primary" href="/my-orders">Back to My orders {{ icon('arrow', 17) }}</a>
+<a class="button secondary" href="/menu">Browse menu</a>
+</div>
+</article>
+</section>
+{% endblock %}

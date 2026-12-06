@@ -3,32 +3,109 @@
 {% block title %}Checkout • MIT BITE{% endblock %}
 {% block content %}
 {{ catalog(items) }}
-<section class="shell page-intro"><a class="text-link" href="/menu">← Back to menu</a><h1>Checkout</h1><p>Collect your order at {{ config.name }}.</p></section>
+{% set customer = current_customer() if current_customer is defined else None %}
+{% set can_order = (customer is not none and customer.status == 'approved') %}
+{% set online_on = online_enabled if online_enabled is defined else false %}
+{% set demo_claim = demo_payment_claim if demo_payment_claim is defined else true %}
+<section class="shell page-intro"><a class="text-link" href="/cart">← Back to cart</a><h1>Checkout</h1><p>Collect your order at {{ config.name }}.</p></section>
 <div class="shell checkout-layout">
-<form class="panel form-stack" id="checkout-form" data-key="{{ checkout_key }}" data-today="{{ date }}">
-<noscript><p>This form requires JavaScript to submit your desired quantities and pickup slot.</p></noscript>
-<h2>Pickup details</h2>{% if not session.get("customer") %}<a class="text-link" href="/account/login?next=checkout">Sign in to save this ticket to your account</a>{% endif %}
-<p class="muted">Use fictional details for this academic demonstration.</p>
-<div class="form-grid">
-<label>Student alias<input name="guest" maxlength="60" required placeholder="e.g. Demo Student"></label>
-<label>Sample USN<input name="usn" required minlength="4" maxlength="20" pattern="[A-Za-z0-9]{4,20}" placeholder="e.g. DEMO0001"></label>
+<form class="panel form-stack" id="checkout-form" data-key="{{ checkout_key }}" data-today="{{ date }}" data-can-order="{{ 'true' if can_order else 'false' }}">
+<noscript><p class="form-error">This form requires JavaScript to load pickup availability and place your order.</p></noscript>
+
+{% if not customer %}
+<div class="auth-gate" role="region" aria-label="Sign in required">
+<div class="auth-gate-head">{{ icon('user', 22) }}<h2>Sign in required to place an order</h2></div>
+<p>Your cart items stay saved in this browser. Sign in or create a Student / Faculty account to submit your order.</p>
+<div class="auth-gate-actions">
+<a class="button primary" href="/account/login?next=checkout">Sign in</a>
+<a class="button secondary" href="/account/register?next=checkout">Create account</a>
 </div>
-<div class="pickup-section">
+</div>
+{% elif customer.status != 'approved' %}
+<div class="conflict-alert" role="status">
+<strong>Account status: {{ 'Pending Admin Approval' if customer.status == 'pending' else 'Rejected' }}</strong>
+<p>{% if customer.status == 'pending' %}Your account is waiting for canteen admin approval. You can review your cart, and order placement will unlock once approved.{% else %}Your account was not approved by the canteen admin. Contact the canteen office for help.{% endif %}</p>
+<a class="text-link" href="/my-orders">View account &amp; order history</a>
+</div>
+{% else %}
+<section class="profile-summary" aria-label="Campus profile">
+<div class="profile-summary-head">
+<div class="profile-identity">{{ icon('user', 20) }}<strong>{{ customer.full_name }}</strong><span class="status-pill state-approved">{{ (customer.role or 'student')|capitalize }}</span></div>
+<span class="status-pill state-approved">Approved</span>
+</div>
+<dl class="profile-summary-grid">
+<div><dt>Department</dt><dd>{{ customer.department }}</dd></div>
+{% if customer.role != 'faculty' and customer.usn %}<div><dt>USN</dt><dd>{{ customer.usn }}</dd></div>{% endif %}
+<div><dt>Email</dt><dd>{{ customer.email }}</dd></div>
+</dl>
+</section>
+{% endif %}
+
+<fieldset class="fulfilment-fieldset" {% if not can_order %}disabled{% endif %}>
+<legend>Fulfilment option</legend>
+<div class="choice-grid">
+<label class="choice-card" id="instant-choice-card">
+<input type="radio" name="fulfilment_mode" value="instant" id="mode-instant" {% if not can_order %}disabled{% endif %}>
+<span class="choice-body">
+<span class="choice-title">{{ icon('zap', 17) }} <strong>Instant Pickup</strong> <span class="status-pill" id="instant-badge">Checking…</span></span>
+<small id="instant-subtitle">Earliest realistic pickup as soon as prepared.</small>
+</span>
+</label>
+<label class="choice-card" id="schedule-choice-card">
+<input type="radio" name="fulfilment_mode" value="schedule" id="mode-schedule" checked {% if not can_order %}disabled{% endif %}>
+<span class="choice-body">
+<span class="choice-title">{{ icon('clock', 17) }} <strong>Schedule Pickup</strong></span>
+<small>Reserve a specific time slot today or tomorrow.</small>
+</span>
+</label>
+</div>
+</fieldset>
+
+<div class="pickup-section" id="instant-panel" hidden>
+<div class="pickup-head"><strong>Instant pickup estimate</strong><span class="status-pill" id="instant-panel-badge">Checking…</span></div>
+<p id="instant-detail" class="muted" role="status" aria-live="polite">Checking kitchen queue and serving hours…</p>
+</div>
+
+<div class="pickup-section" id="schedule-panel">
 <div class="pickup-head"><strong>Choose pickup slot</strong><small>Today or tomorrow · IST</small></div>
 <div id="window-conflict" class="conflict-alert" role="alert" hidden></div>
 <div id="pickup-timeline" class="pickup-timeline" role="radiogroup" aria-label="Pickup timeline"></div>
 <label class="slot-select-wrap"><span>Selected pickup time</span><select name="slot" id="pickup-slot" required disabled><option value="">Loading pickup times…</option></select></label>
 <p class="muted" id="pickup-note" role="status" aria-live="polite"></p>
 </div>
-<label>Order instructions <small>Optional</small><textarea name="notes" maxlength="250" rows="3" placeholder="Any requests for the kitchen?"></textarea></label>
-<div class="payment">{{ icon('pin',22) }}<div><strong>Pay at Canteen</strong><p>Pay when you collect your food at the counter.</p></div></div>
+
+<p class="selected-pickup-summary" id="selected-pickup-summary" role="status" aria-live="polite">Selected pickup: Loading…</p>
+
+<label>Order instructions <small>Optional</small><textarea name="notes" maxlength="250" rows="3" placeholder="Any requests for the kitchen?" {% if not can_order %}disabled{% endif %}></textarea></label>
+
+<fieldset class="payment-fieldset" {% if not can_order %}disabled{% endif %}>
+<legend>Payment method</legend>
+<div class="choice-grid">
+<label class="choice-card">
+<input type="radio" name="payment_method" value="cash" checked {% if not can_order %}disabled{% endif %}>
+<span class="choice-body">
+<strong>Cash at Pickup</strong>
+<small>Awaiting payment · Pay at the canteen counter when collecting.</small>
+</span>
+</label>
+<label class="choice-card">
+<input type="radio" name="payment_method" value="online" {% if not can_order %}disabled{% endif %}>
+<span class="choice-body">
+<strong>Pay Online</strong>
+<small>{% if online_on %}Complete payment in sandbox online checkout after placing your order.{% elif demo_claim %}Place order now and tap “I've paid” on your pass for staff verification.{% else %}Pay online when enabled by the canteen.{% endif %}</small>
+</span>
+</label>
+</div>
+</fieldset>
+
 <p id="order-error" class="form-error" role="alert" hidden></p>
 <button class="button primary wide" type="submit" disabled>Place order {{ icon('arrow',18) }}</button>
 </form>
+
 <aside class="panel" id="order-summary" aria-label="Order summary">
 <div class="panel-heading">{{ icon('cart',22) }}<h2>Order summary</h2></div>
 <div data-cart-lines></div>
-<div class="totals"><span>Subtotal</span><strong data-cart-total>₹0</strong><span>Pickup fee</span><strong>₹0</strong><span>Total due at pickup</span><strong data-cart-total>₹0</strong></div>
+<div class="totals"><span>Subtotal</span><strong data-cart-total>₹0</strong><span>Pickup fee</span><strong>₹0</strong><span>Total</span><strong data-cart-total>₹0</strong></div>
 </aside>
 </div>
 {% endblock %}

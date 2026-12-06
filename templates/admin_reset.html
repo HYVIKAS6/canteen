@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">{% endblock %}
+{% block title %}Set new password • MIT BITE{% endblock %}
+{% block body_class %}login-body{% endblock %}
+{% block header %}{% endblock %}
+{% block footer %}{% endblock %}
+{% block content %}
+<div class="shell login-wrap">
+  <article class="panel login-panel">
+    <a class="brand" href="{{ url_for('student.home') }}"><span class="brand-mark">{{ icon('brand', 22) }}</span> MIT<span class="brand-accent">BITE</span></a>
+    <h1>Set new password</h1>
+    <p class="muted">Choose a new password for your staff or admin account.</p>
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    {% if token_invalid is defined and token_invalid %}
+      <a class="button secondary wide" href="/admin/forgot-password">Request a new reset link</a>
+    {% else %}
+    <form class="form-stack" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      {% if token is defined and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
+      <label>New password
+        <div class="pw-field">
+          <input id="admin-reset-password" type="password" name="password" required minlength="12" maxlength="128" autocomplete="new-password">
+          <button type="button" class="pw-toggle" data-pw-toggle aria-controls="admin-reset-password" aria-label="Show password" aria-pressed="false">
+            <svg class="pw-icon-show" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="pw-icon-hide" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+          </button>
+        </div>
+        <small>Use 12–128 characters.</small>
+      </label>
+      <button type="submit" class="button primary wide">Update password {{ icon('arrow', 18) }}</button>
+    </form>
+    {% endif %}
+    <div class="login-links">
+      <a class="text-link" href="{{ url_for('admin.login') }}">← Back to staff sign-in</a>
+    </div>
+  </article>
+</div>
+{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='js/admin.js') }}"></script>{% endblock %}

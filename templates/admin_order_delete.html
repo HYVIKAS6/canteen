@@ -1,0 +1,111 @@
+{% extends 'admin_base.html' %}
+{% from 'admin_parts.html' import status_badge %}
+{% block title %}Delete order {{ order.token }} • MIT BITE{% endblock %}
+{% block content %}
+{% set pay_status = (order.payment_status if order.payment_status is defined and order.payment_status else 'awaiting_payment')|lower %}
+{% set is_reported = pay_status in ('reported_paid', 'reported', 'pending_verification', 'submitted') %}
+{% set pay_label = 'Paid' if pay_status == 'paid' else ('Payment reported — awaiting verification' if is_reported else ('Payment failed' if pay_status == 'failed' else 'Awaiting payment')) %}
+{% set pay_cls = 'pay-paid' if pay_status == 'paid' else ('pay-reported' if is_reported else 'pay-unpaid') %}
+{% set line_items = items if items is defined else [] %}
+{% set reason_presets = reasons if reasons is defined and reasons else [
+  'Duplicate order',
+  'Student did not pick up',
+  'Kitchen unable to fulfil',
+  'Test / invalid order',
+] %}
+{% set disp_options = dispositions if dispositions is defined and dispositions else [
+  'Cash refunded',
+  'Online refund initiated',
+  'Adjustment recorded',
+  'Retained — completed sale',
+] %}
+
+<header class="admin-heading">
+  <div>
+    <a class="text-link" href="{{ url_for('admin.orders_list') }}">← Orders &amp; Delete</a>
+    <h1>Delete order {{ order.token }}</h1>
+    <p>Confirm soft deletion and record the audit reason before removing this order from active views.</p>
+  </div>
+</header>
+
+<div class="admin-grid">
+  <section class="panel form-stack">
+    <h2>Order summary</h2>
+    <dl class="board-details">
+      <div><dt>Pickup token</dt><dd>{{ order.token }}</dd></div>
+      <div><dt>Student name</dt><dd>{{ order.guest }}</dd></div>
+      <div><dt>USN</dt><dd>{{ order.usn }}</dd></div>
+      <div><dt>Pickup time (IST)</dt><dd>{{ order.slot_label if order.slot_label is defined else order.slot|pickup }}</dd></div>
+      <div><dt>Total</dt><dd>{{ order.total_label if order.total_label is defined else order.total|money }}</dd></div>
+      <div><dt>Payment status</dt><dd><span class="status-pill {{ pay_cls }}">{{ pay_label }}</span></dd></div>
+      <div><dt>Fulfilment status</dt><dd>{{ status_badge(order.status) }}</dd></div>
+    </dl>
+
+    <h3>Itemized breakdown</h3>
+    {% if line_items %}
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Subtotal</th></tr>
+        </thead>
+        <tbody>
+          {% for item in line_items %}
+          <tr>
+            <td>{{ item.name }}</td>
+            <td>{{ item.quantity }}</td>
+            <td>{{ item.price|money }}</td>
+            <td>{{ (item.price * item.quantity)|money }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty">No line items recorded on this order.</p>
+    {% endif %}
+  </section>
+
+  <form class="panel form-stack danger-panel" method="post" action="{{ url_for('admin.delete_order', order_id=order.id) }}">
+    <h2>Confirm deletion</h2>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+
+    <div class="notice" role="note">
+      <strong>Stock, capacity &amp; collected order impact:</strong>
+      <ul style="margin: 6px 0 0; padding-left: 18px;">
+        <li>Active non-demo orders (Placed / Accepted / Preparing / Ready) restore item stock and free their pickup slot capacity.</li>
+        <li>Already <strong>Collected</strong> orders do not restore stock, and their audit record remains preserved in Deleted Orders.</li>
+        <li>Deleted orders are soft-deleted and remain traceable in <a class="text-link" href="{{ url_for('admin.deleted_orders') }}">Deleted Orders</a>.</li>
+      </ul>
+    </div>
+
+    <div>
+      <small class="muted">Quick reason presets:</small>
+      <div class="reason-presets" style="margin-top: 6px;">
+        {% for preset in reason_presets %}
+        <button type="button" class="reason-chip" data-fill-target="delete-reason" data-fill-value="{{ preset }}">{{ preset }}</button>
+        {% endfor %}
+      </div>
+    </div>
+
+    <label>Deletion reason *
+      <input id="delete-reason" name="reason" required minlength="3" maxlength="200" placeholder="Enter reason for deleting this order">
+    </label>
+
+    {% if pay_status == 'paid' %}
+    <label>Payment disposition * (required for paid orders)
+      <select name="payment_disposition" required>
+        <option value="">Select payment disposition…</option>
+        {% for d in disp_options %}
+        <option value="{{ d }}">{{ d }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+
+    <div class="row-actions">
+      <button type="submit" class="button danger-outline">Confirm delete order</button>
+      <a class="button secondary" href="{{ url_for('admin.orders_list') }}">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

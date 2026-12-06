@@ -1,0 +1,141 @@
+{% extends 'admin_base.html' %}
+{% from 'admin_parts.html' import status_badge %}
+{% block title %}Payment &amp; Handoff • MIT BITE{% endblock %}
+{% block content %}
+{% set current_date = selected_date if selected_date is defined else '' %}
+{% set current_pay = selected_payment_status if selected_payment_status is defined else (request.args.get('payment_status') or 'all') %}
+{% set current_token = token_query if token_query is defined else (request.args.get('token') or '') %}
+{% set order_rows = orders if orders is defined else [] %}
+{% set staff_rows = staff_list if staff_list is defined else (staff_members if staff_members is defined else []) %}
+
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">COUNTER &amp; COLLECTION</div>
+    <h1>Payment &amp; Handoff</h1>
+    <p>Claim orders, verify cash or online payments, and confirm counter collection.</p>
+  </div>
+  {% if today_date is defined and tomorrow_date is defined %}
+  <div class="kitchen-date-pills">
+    <a class="button {{ 'primary' if not current_date else 'secondary' }}" href="{{ url_for('admin.handoff', payment_status=current_pay, token=current_token) }}">All dates</a>
+    <a class="button {{ 'primary' if current_date == today_date else 'secondary' }}" href="{{ url_for('admin.handoff', date=today_date, payment_status=current_pay, token=current_token) }}">Today</a>
+    <a class="button {{ 'primary' if current_date == tomorrow_date else 'secondary' }}" href="{{ url_for('admin.handoff', date=tomorrow_date, payment_status=current_pay, token=current_token) }}">Tomorrow</a>
+  </div>
+  {% endif %}
+</header>
+
+<form class="panel kitchen-filters" id="handoff-filters" method="get" action="{{ url_for('admin.handoff') }}">
+  <label>Date
+    <input type="date" name="date" id="handoff-date" value="{{ current_date }}">
+  </label>
+  <label>Payment status
+    <select name="payment_status" id="handoff-payment-status">
+      <option value="all" {% if current_pay == 'all' %}selected{% endif %}>All payments</option>
+      <option value="unpaid" {% if current_pay == 'unpaid' %}selected{% endif %}>Awaiting payment</option>
+      <option value="reported" {% if current_pay == 'reported' %}selected{% endif %}>Payment reported — awaiting verification</option>
+      <option value="paid" {% if current_pay == 'paid' %}selected{% endif %}>Paid</option>
+      <option value="failed" {% if current_pay == 'failed' %}selected{% endif %}>Failed</option>
+    </select>
+  </label>
+  <label class="kitchen-token-field">Find pickup token
+    <input type="search" name="token" id="handoff-token" value="{{ current_token }}" placeholder="MIT-0005" maxlength="40">
+  </label>
+  <div class="kitchen-filter-actions">
+    <button type="submit" class="button secondary">Filter</button>
+    {% if current_token or current_pay != 'all' or current_date %}
+    <a class="button secondary" href="{{ url_for('admin.handoff') }}">Reset</a>
+    {% endif %}
+  </div>
+</form>
+
+<div class="panel kitchen-status-bar">
+  <div class="kitchen-counts" aria-label="Handoff queue summary">
+    <span class="status-summary-pill">Orders shown <strong id="handoff-total-count">{{ order_rows|length }}</strong></span>
+  </div>
+  <div class="kitchen-refresh-meta">
+    <span class="muted">Last refreshed: <strong id="handoff-refreshed">{{ refreshed_at if refreshed_at is defined else 'Just now' }}</strong></span>
+    <button type="button" class="button secondary button-sm" id="handoff-refresh-btn">Refresh now</button>
+  </div>
+</div>
+
+<p class="form-error admin-section" id="handoff-poll-error" role="status" hidden>Couldn’t refresh payment &amp; handoff queue.</p>
+
+<div class="handoff-grid" id="handoff-board" data-api="/api/admin/handoff" data-handoff="{{ url_for('admin.handoff') }}" data-role="{{ g.admin.role }}">
+  {% if order_rows %}
+    {% for order in order_rows %}
+    {% set pay_status = (order.payment_status if order.payment_status is defined and order.payment_status else 'awaiting_payment')|lower %}
+    {% set pay_method = (order.payment_method if order.payment_method is defined and order.payment_method else 'cash')|lower %}
+    {% set is_reported = pay_status in ('reported_paid', 'reported', 'pending_verification', 'submitted') %}
+    {% set pay_label = order.payment_status_label if order.payment_status_label is defined and order.payment_status_label else ('Paid' if pay_status == 'paid' else ('Payment reported — awaiting verification' if is_reported else ('Payment failed' if pay_status == 'failed' else 'Awaiting payment'))) %}
+    {% set pay_cls = 'pay-paid' if pay_status == 'paid' else ('pay-reported' if is_reported else 'pay-unpaid') %}
+    {% set method_label = order.payment_method_label if order.payment_method_label is defined and order.payment_method_label else ('Pay Online' if 'online' in pay_method or 'upi' in pay_method else 'Cash at Pickup') %}
+    {% set assigned_name = order.assigned_staff_name if order.assigned_staff_name is defined and order.assigned_staff_name else '' %}
+    <article class="handoff-card" data-order-id="{{ order.id }}">
+      <div class="handoff-card-top">
+        <div>
+          <div class="handoff-token">{{ order.token }}</div>
+          <p class="kitchen-guest">{{ order.guest }} · <span class="muted">{{ order.usn }}</span></p>
+        </div>
+        <div class="handoff-amount">{{ order.total_label if order.total_label is defined else order.total|money }}</div>
+      </div>
+
+      <div class="kitchen-badges">
+        <span class="status-pill {{ pay_cls }}">{{ pay_label }}</span>
+        {{ status_badge(order.status) }}
+        <span class="status-pill">{{ method_label }}</span>
+      </div>
+
+      {% if order.payment_note is defined and order.payment_note %}
+      <p class="handoff-note">Payment note: {{ order.payment_note }}</p>
+      {% endif %}
+
+      <dl class="board-details">
+        <div><dt>Pickup (IST)</dt><dd>{{ order.slot_label if order.slot_label is defined else order.slot|pickup }}</dd></div>
+        <div><dt>Assigned staff</dt><dd>{{ assigned_name if assigned_name else 'Unassigned' }}</dd></div>
+      </dl>
+
+      <div class="handoff-actions">
+        <div class="row-actions">
+          <form method="post" action="/admin/orders/{{ order.id }}/claim" class="inline-form">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <button type="submit" class="button secondary button-sm">Claim order</button>
+          </form>
+
+          {% if pay_status != 'paid' %}
+          <form method="post" action="/admin/orders/{{ order.id }}/verify-payment" class="inline-form">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <button type="submit" class="button primary button-sm">
+              {{ 'Record cash received' if 'cash' in pay_method else 'Confirm payment' }}
+            </button>
+          </form>
+          {% endif %}
+
+          {% if order.status == 'Ready' and pay_status == 'paid' %}
+          <form method="post" action="/admin/orders/{{ order.id }}/handoff" class="inline-form">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <button type="submit" class="button primary button-sm">Confirm collection</button>
+          </form>
+          {% endif %}
+        </div>
+
+        {% if g.admin.role == 'admin' and staff_rows %}
+        <form method="post" action="/admin/orders/{{ order.id }}/assign" class="handoff-assign-form">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <select name="staff_id" required aria-label="Reassign order {{ order.token }}">
+            <option value="">Select staff…</option>
+            {% for s in staff_rows %}
+            <option value="{{ s.id }}" {% if order.assigned_staff_id is defined and order.assigned_staff_id == s.id %}selected{% endif %}>
+              {{ s.full_name if s.full_name is defined and s.full_name else s.username }}
+            </option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="button secondary button-sm">Reassign</button>
+        </form>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  {% else %}
+    <p class="empty">No orders match the current payment &amp; handoff filter.</p>
+  {% endif %}
+</div>
+{% endblock %}

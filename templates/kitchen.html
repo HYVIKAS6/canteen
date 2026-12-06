@@ -69,11 +69,20 @@
       </header>
       <div class="window-grid">
         {% for order in window.orders %}
+        {% set pay_status = (order.payment_status if order.payment_status is defined and order.payment_status else 'paid')|lower %}
+        {% set has_pay_info = order.payment_status is defined and order.payment_status %}
+        {% set is_paid = (pay_status == 'paid') %}
+        {% set is_reported = pay_status in ('reported_paid', 'reported', 'pending_verification', 'submitted') %}
+        {% set pay_label = 'Paid' if is_paid else ('Payment reported — awaiting verification' if is_reported else ('Payment failed' if pay_status == 'failed' else 'Awaiting payment')) %}
+        {% set pay_cls = 'pay-paid' if is_paid else ('pay-reported' if is_reported else 'pay-unpaid') %}
         <article class="kitchen-card{% if order.overdue %} card-overdue{% elif order.due_soon %} card-due-soon{% endif %}" data-order-id="{{ order.id }}">
           <div class="kitchen-title">
             <h3>{{ order.token }}</h3>
             <div class="kitchen-badges">
               <span class="status-pill state-{{ order.status|lower }}">{{ labels.get(order.status, order.status) }}</span>
+              {% if has_pay_info %}
+              <span class="status-pill {{ pay_cls }}">{{ pay_label }}</span>
+              {% endif %}
               {% if order.overdue %}<span class="status-pill state-rejected">Overdue</span>
               {% elif order.due_soon %}<span class="status-pill due-soon">Due soon</span>{% endif %}
             </div>
@@ -86,6 +95,11 @@
             <div><dt>Elapsed</dt><dd>{{ order.waiting }} min</dd></div>
             <div><dt>Total</dt><dd>{{ order.total_label }}</dd></div>
           </dl>
+          {% if has_pay_info and not is_paid and ('Collected' in order.transitions or order.next_status == 'Collected') %}
+          <p class="kitchen-pay-warn">
+            Payment not verified yet. <a class="text-link" href="{{ url_for('admin.handoff', token=order.token) }}">Verify in Payment &amp; Handoff →</a>
+          </p>
+          {% endif %}
           {% if order.transitions %}
           <form method="post" action="{{ url_for('admin.change_status', order_id=order.id) }}" class="kitchen-actions">
             <input type="hidden" name="csrf" value="{{ csrf_token() }}">
@@ -93,11 +107,13 @@
             <input type="hidden" name="filter_status" value="{{ selected_status }}">
             <input type="hidden" name="token_filter" value="{{ token_query }}">
             {% if order.next_status %}
-            <button type="submit" name="status" value="{{ order.next_status }}" class="button primary">{{ order.next_label }}</button>
+            {% set block_collect = (order.next_status == 'Collected' and has_pay_info and not is_paid) %}
+            <button type="submit" name="status" value="{{ order.next_status }}" class="button primary" {% if block_collect %}disabled aria-disabled="true" title="Verify payment in Payment & Handoff before marking collected"{% endif %}>{{ order.next_label }}</button>
             {% endif %}
             {% set action_labels = {'Accepted':'Accept','Preparing':'Start preparing','Ready':'Mark ready','Collected':'Mark collected','Cancelled':'Cancel','Rejected':'Reject'} %}
             {% for target in order.transitions if target != order.next_status %}
-            <button type="submit" name="status" value="{{ target }}" class="button secondary button-subtle">{{ action_labels.get(target, target) }}</button>
+            {% set block_target = (target == 'Collected' and has_pay_info and not is_paid) %}
+            <button type="submit" name="status" value="{{ target }}" class="button secondary button-subtle" {% if block_target %}disabled aria-disabled="true" title="Verify payment in Payment & Handoff before marking collected"{% endif %}>{{ action_labels.get(target, target) }}</button>
             {% endfor %}
           </form>
           {% endif %}

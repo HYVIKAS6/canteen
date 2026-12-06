@@ -11,9 +11,10 @@
   width: 224px;
   background: #1d221e;
   color: white;
-  padding: 22px 13px;
-  gap: 20px;
+  padding: 20px 13px;
+  gap: 16px;
   z-index: 20;
+  overflow-y: auto;
 }
 
 .admin-sidebar .brand {
@@ -31,7 +32,7 @@
 
 .admin-sidebar nav {
   display: grid;
-  gap: 4px;
+  gap: 3px;
 }
 
 .admin-sidebar nav a,
@@ -39,10 +40,10 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 42px;
-  padding: 9px 10px;
+  min-height: 38px;
+  padding: 7px 10px;
   border-radius: 8px;
-  font-size: .86rem;
+  font-size: .85rem;
   font-weight: 600;
 }
 
@@ -682,7 +683,7 @@ td small {
   padding: 36px 10px;
 }
 
-/* Login */
+/* Login & Password Toggle */
 .login-body {
   background: var(--forest);
 }
@@ -692,13 +693,325 @@ td small {
   align-content: center;
   min-height: 100vh;
   padding: 24px 0;
-  max-width: 420px;
+  max-width: 440px;
 }
 
 .login-panel {
   display: grid;
   gap: 13px;
   padding: 25px;
+}
+
+.login-links {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pw-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pw-field input {
+  width: 100%;
+  padding-right: 46px;
+}
+
+.pw-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.pw-toggle:hover {
+  background: #eff1ec;
+  color: var(--forest);
+}
+
+.pw-toggle:focus-visible {
+  outline: 2px solid var(--forest);
+  outline-offset: 1px;
+}
+
+.pw-toggle svg {
+  pointer-events: none;
+}
+
+.recovery-card {
+  background: #f6f4ed;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: grid;
+  gap: 6px;
+  font-size: .84rem;
+}
+
+.recovery-card code {
+  display: block;
+  background: #1d221e;
+  color: #f7f4eb;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: .79rem;
+  overflow-x: auto;
+}
+
+/* Payment Status Badges & Kitchen Warning */
+.pay-unpaid {
+  background: #f9eadc;
+  color: #7a3919;
+}
+
+.pay-reported {
+  background: #fef0d3;
+  color: #8a4b08;
+  border: 1px solid #f4cf86;
+}
+
+.pay-paid {
+  background: #e2f0e4;
+  color: #1f5129;
+}
+
+.kitchen-pay-warn {
+  font-size: .78rem;
+  font-weight: 680;
+  color: #862d21;
+  background: #f9e8e3;
+  border: 1px solid #ecc5b6;
+  border-radius: 8px;
+  padding: 6px 9px;
+  margin-top: 2px;
+}
+
+.kitchen-pay-warn .text-link {
+  min-height: auto;
+  font-size: .78rem;
+  text-decoration: underline;
+}
+
+/* Admin Accounts & Departments */
+.admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.admin-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid #d5d0c4;
+  background: white;
+  color: var(--ink);
+  font-size: .82rem;
+  font-weight: 700;
+}
+
+.admin-tab:hover {
+  border-color: var(--forest);
+}
+
+.admin-tab[aria-current="page"] {
+  background: var(--forest);
+  color: white;
+  border-color: var(--forest);
+}
+
+.admin-tab-count {
+  background: #e7eee5;
+  color: var(--forest);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: .72rem;
+}
+
+.admin-tab[aria-current="page"] .admin-tab-count {
+  background: #ffffff29;
+  color: white;
+}
+
+.status-pending {
+  background: #fef0d3;
+  color: #8a4b08;
+}
+
+.status-approved,
+.status-active,
+.badge-verified {
+  background: #e2f0e4;
+  color: #1f5129;
+}
+
+.status-rejected,
+.status-suspended {
+  background: #f9e8e3;
+  color: #862d21;
+}
+
+.badge-unverified {
+  background: #eceee9;
+  color: var(--muted);
+}
+
+.inline-edit-details {
+  margin-top: 6px;
+}
+
+.inline-edit-details > summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+}
+
+.inline-edit-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.inline-edit-form {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #faf9f5;
+  display: grid;
+  gap: 10px;
+  min-width: 260px;
+}
+
+.dept-row-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dept-row-form input {
+  flex: 1 1 180px;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+/* Payment & Handoff Queue */
+.handoff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+}
+
+.handoff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  background: white;
+  padding: 15px;
+  border-radius: 14px;
+  box-shadow: 0 2px 8px #1d221e0a;
+}
+
+.handoff-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.handoff-token {
+  font-size: 1.5rem;
+  font-weight: 850;
+  letter-spacing: -.03em;
+  color: var(--forest);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.handoff-amount {
+  font-size: 1.12rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.handoff-note {
+  font-size: .8rem;
+  color: #6b3b1e;
+  background: #fdf6ee;
+  border: 1px solid #f2dec7;
+  padding: 6px 9px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.handoff-actions {
+  display: grid;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.handoff-assign-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.handoff-assign-form select {
+  flex: 1 1 140px;
+  min-height: 36px;
+  padding: 5px 8px;
+  font-size: .82rem;
+}
+
+/* Order Soft Delete */
+.danger-panel {
+  border-color: #df9c8d;
+  background: #fffbfa;
+}
+
+.reason-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reason-chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #d5d0c4;
+  background: #f7f6f1;
+  color: var(--ink);
+  font-size: .78rem;
+  font-weight: 650;
+}
+
+.reason-chip:hover {
+  border-color: var(--forest);
+  background: #eef3ec;
 }
 
 @media (max-width: 800px) {

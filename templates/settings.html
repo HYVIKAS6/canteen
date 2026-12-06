@@ -53,8 +53,24 @@
   <form class="panel form-stack" action="{{ url_for('admin.password_change') }}" method="post">
     <h2>Change password</h2>
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-    <label>Current password<input name="old" type="password" required autocomplete="current-password" maxlength="128"></label>
-    <label>New password<input name="new" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+    <label>Current password
+      <div class="pw-field">
+        <input id="settings-old-password" name="old" type="password" required autocomplete="current-password" maxlength="128">
+        <button type="button" class="pw-toggle" data-pw-toggle aria-controls="settings-old-password" aria-label="Show password" aria-pressed="false">
+          <svg class="pw-icon-show" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="pw-icon-hide" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        </button>
+      </div>
+    </label>
+    <label>New password
+      <div class="pw-field">
+        <input id="settings-new-password" name="new" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+        <button type="button" class="pw-toggle" data-pw-toggle aria-controls="settings-new-password" aria-label="Show password" aria-pressed="false">
+          <svg class="pw-icon-show" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="pw-icon-hide" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        </button>
+      </div>
+    </label>
     <button type="submit" class="button secondary">Change password</button>
     <p class="muted">Add demo records from the server using the <code>seed-demo</code> command.</p>
   </form>

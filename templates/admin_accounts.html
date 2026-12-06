@@ -1,0 +1,319 @@
+{% extends 'admin_base.html' %}
+{% block title %}Accounts &amp; Departments • MIT BITE{% endblock %}
+{% block content %}
+{% set active_tab = (tab if tab is defined and tab else (request.args.get('tab') or request.args.get('status') or 'pending'))|lower %}
+{% set is_staff_tab = active_tab in ('staff', 'staff_departments', 'staff-departments', 'departments') %}
+{% set customer_rows = customers if customers is defined else [] %}
+{% set staff_rows = staff_members if staff_members is defined else (admins if admins is defined else []) %}
+{% set dept_rows = departments if departments is defined else [] %}
+
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">ACCESS &amp; DIRECTORY</div>
+    <h1>Accounts &amp; Departments</h1>
+    <p>Approve student and faculty registrations, manage kitchen staff access, and maintain campus departments.</p>
+  </div>
+</header>
+
+<nav class="admin-tabs" aria-label="Account sections">
+  {% for key, label in [
+    ('pending', 'Pending'),
+    ('approved', 'Approved'),
+    ('rejected', 'Rejected'),
+    ('suspended', 'Suspended'),
+    ('all', 'All'),
+    ('staff', 'Staff & Departments'),
+  ] %}
+    {% set is_current = (is_staff_tab and key == 'staff') or (not is_staff_tab and active_tab == key) %}
+    <a class="admin-tab" href="{{ url_for('admin.accounts_dashboard', tab=key) }}" {% if is_current %}aria-current="page"{% endif %}>
+      <span>{{ label }}</span>
+      {% if counts is defined and key in counts %}
+      <span class="admin-tab-count">{{ counts[key] }}</span>
+      {% endif %}
+    </a>
+  {% endfor %}
+</nav>
+
+{% if not is_staff_tab %}
+<section class="panel admin-section">
+  <div class="panel-heading">
+    <h2>{{ 'All' if active_tab == 'all' else active_tab|capitalize }} customer accounts</h2>
+  </div>
+  {% set ns = namespace(shown=0) %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Full name</th>
+          <th>Role</th>
+          <th>USN</th>
+          <th>Department</th>
+          <th>Gmail &amp; verification</th>
+          <th>Account status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in customer_rows %}
+          {% set c_status = (c.status if c.status is defined and c.status else 'pending')|lower %}
+          {% if active_tab == 'all' or c_status == active_tab %}
+            {% set ns.shown = ns.shown + 1 %}
+            {% set c_name = c.full_name if c.full_name is defined and c.full_name else c.username %}
+            {% set c_role = (c.role if c.role is defined and c.role else 'student')|lower %}
+            {% set c_dept = c.department if c.department is defined and c.department else '' %}
+            {% set c_email = c.email if c.email is defined and c.email else '' %}
+            {% set c_verified = c.email_verified if c.email_verified is defined else false %}
+            <tr>
+              <td>
+                <strong>{{ c_name }}</strong>
+                {% if c.username is defined and c.username %}<br><small class="muted">@{{ c.username }}</small>{% endif %}
+              </td>
+              <td><span class="status-pill">{{ 'Faculty' if c_role == 'faculty' else 'Student' }}</span></td>
+              <td>{{ c.usn if c.usn is defined and c.usn else '—' }}</td>
+              <td>{{ c_dept if c_dept else '—' }}</td>
+              <td>
+                {% if c_email %}
+                  <span>{{ c_email }}</span><br>
+                  {% if c_verified %}
+                    <span class="status-pill badge-verified">Verified</span>
+                  {% else %}
+                    <span class="status-pill badge-unverified">Unverified</span>
+                  {% endif %}
+                {% else %}
+                  <span class="muted">No Gmail</span>
+                {% endif %}
+              </td>
+              <td>
+                <span class="status-pill status-{{ c_status }}">{{ c_status|capitalize }}</span>
+              </td>
+              <td>
+                <div class="row-actions">
+                  {% if c_status == 'pending' %}
+                  <form method="post" action="/admin/accounts/customer/{{ c.id }}/status" class="inline-form">
+                    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                    <input type="hidden" name="action" value="approve">
+                    <button type="submit" class="button primary button-sm">Approve</button>
+                  </form>
+                  <form method="post" action="/admin/accounts/customer/{{ c.id }}/status" class="inline-form">
+                    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                    <input type="hidden" name="action" value="reject">
+                    <button type="submit" class="button danger-outline button-sm">Reject</button>
+                  </form>
+                  {% elif c_status == 'approved' %}
+                  <form method="post" action="/admin/accounts/customer/{{ c.id }}/status" class="inline-form">
+                    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                    <input type="hidden" name="action" value="suspend">
+                    <button type="submit" class="button danger-outline button-sm">Suspend</button>
+                  </form>
+                  {% elif c_status in ('suspended', 'rejected') %}
+                  <form method="post" action="/admin/accounts/customer/{{ c.id }}/status" class="inline-form">
+                    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                    <input type="hidden" name="action" value="reactivate">
+                    <button type="submit" class="button secondary button-sm">Reactivate</button>
+                  </form>
+                  {% endif %}
+                </div>
+                <details class="inline-edit-details">
+                  <summary class="button secondary button-sm">Edit profile</summary>
+                  <form method="post" action="/admin/accounts/customer/{{ c.id }}/profile" class="inline-edit-form">
+                    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                    <label>Full name
+                      <input name="full_name" required maxlength="80" value="{{ c.full_name if c.full_name is defined and c.full_name else '' }}" placeholder="Full name">
+                    </label>
+                    <label>USN
+                      <input name="usn" required maxlength="20" value="{{ c.usn if c.usn is defined and c.usn else '' }}" placeholder="e.g. 4MH21CS001">
+                    </label>
+                    <label>Department
+                      {% if dept_rows %}
+                      <select name="department" required>
+                        <option value="">Select department</option>
+                        {% for d in dept_rows %}
+                          <option value="{{ d.name }}" {% if c_dept == d.name %}selected{% endif %}>{{ d.name }}{% if d.active is defined and not d.active %} (Inactive){% endif %}</option>
+                        {% endfor %}
+                        {% if c_dept and c_dept not in dept_rows|map(attribute='name')|list %}
+                          <option value="{{ c_dept }}" selected>{{ c_dept }}</option>
+                        {% endif %}
+                      </select>
+                      {% else %}
+                      <input name="department" required maxlength="80" value="{{ c_dept }}" placeholder="Department">
+                      {% endif %}
+                    </label>
+                    <label>Gmail
+                      <input type="email" name="email" required maxlength="120" value="{{ c_email }}" placeholder="student@gmail.com">
+                    </label>
+                    <label class="check">
+                      <input type="checkbox" name="email_verified" value="1" {% if c_verified %}checked{% endif %}>
+                      Email verified
+                    </label>
+                    <button type="submit" class="button primary button-sm">Save profile</button>
+                  </form>
+                </details>
+              </td>
+            </tr>
+          {% endif %}
+        {% endfor %}
+        {% if ns.shown == 0 %}
+        <tr><td colspan="7" class="muted">No accounts in this view.</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% else %}
+<div class="admin-grid">
+  <form class="panel form-stack" method="post" action="/admin/accounts/staff/invite">
+    <div class="panel-heading"><h2>Invite / Create staff account</h2></div>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Full name
+      <input name="full_name" required maxlength="80" placeholder="e.g. Ramesh Kumar">
+    </label>
+    <label>Gmail (recovery &amp; verification)
+      <input type="email" name="email" required maxlength="120" pattern="[^@\s]+@gmail\.com" placeholder="staff@gmail.com">
+      <small>Must be a valid @gmail.com address.</small>
+    </label>
+    <label>Username
+      <input name="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocomplete="off" placeholder="e.g. kitchen_ramesh">
+    </label>
+    <label>Temporary password
+      <div class="pw-field">
+        <input id="staff-invite-password" type="password" name="password" required minlength="12" maxlength="128" autocomplete="new-password">
+        <button type="button" class="pw-toggle" data-pw-toggle aria-controls="staff-invite-password" aria-label="Show password" aria-pressed="false">
+          <svg class="pw-icon-show" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="pw-icon-hide" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        </button>
+      </div>
+      <small>12–128 characters. Staff can sign in to Kitchen Queue and Payment &amp; Handoff.</small>
+    </label>
+    <button type="submit" class="button primary">Create staff account</button>
+  </form>
+
+  <section class="panel form-stack">
+    <div class="panel-heading"><h2>Departments</h2></div>
+    <form class="dept-row-form" method="post" action="/admin/accounts/departments">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="op" value="add">
+      <input type="hidden" name="tab" value="staff">
+      <input name="name" required minlength="2" maxlength="60" placeholder="Add new department" aria-label="New department name">
+      <button type="submit" class="button primary button-sm">Add department</button>
+    </form>
+    {% if dept_rows %}
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Department</th><th>Status</th><th>Actions</th></tr>
+        </thead>
+        <tbody>
+          {% for d in dept_rows %}
+          {% set d_active = d.active if d.active is defined else (d.is_active if d.is_active is defined else true) %}
+          <tr>
+            <td>
+              <form method="post" action="/admin/accounts/departments" class="dept-row-form">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="op" value="rename">
+                <input type="hidden" name="tab" value="staff">
+                <input type="hidden" name="dept_id" value="{{ d.id }}">
+                <input name="name" required minlength="2" maxlength="60" value="{{ d.name }}" aria-label="Rename {{ d.name }}">
+                <button type="submit" class="button secondary button-sm">Rename</button>
+              </form>
+            </td>
+            <td>
+              <span class="status-pill {{ 'status-active' if d_active else 'status-suspended' }}">
+                {{ 'Active' if d_active else 'Inactive' }}
+              </span>
+            </td>
+            <td>
+              <form method="post" action="/admin/accounts/departments" class="inline-form">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="op" value="toggle">
+                <input type="hidden" name="tab" value="staff">
+                <input type="hidden" name="dept_id" value="{{ d.id }}">
+                <button type="submit" class="button secondary button-sm">
+                  {{ 'Deactivate' if d_active else 'Activate' }}
+                </button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty">No departments configured yet.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="panel admin-section" style="margin-top: 14px;">
+  <div class="panel-heading"><h2>Staff &amp; admin accounts</h2></div>
+  {% if staff_rows %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Username</th>
+          <th>Role</th>
+          <th>Gmail</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in staff_rows %}
+        {% set s_name = s.full_name if s.full_name is defined and s.full_name else s.username %}
+        {% set s_email = s.email if s.email is defined and s.email else '' %}
+        {% set s_verified = s.email_verified if s.email_verified is defined else false %}
+        {% set s_status = (s.status if s.status is defined and s.status else 'active')|lower %}
+        <tr>
+          <td><strong>{{ s_name }}</strong></td>
+          <td>@{{ s.username }}</td>
+          <td><span class="status-pill">{{ 'Admin' if s.role == 'admin' else 'Kitchen Staff' }}</span></td>
+          <td>
+            {% if s_email %}
+              <span>{{ s_email }}</span>
+              {% if s_verified %}
+                <span class="status-pill badge-verified">Verified</span>
+              {% else %}
+                <span class="status-pill badge-unverified">Unverified</span>
+              {% endif %}
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+          </td>
+          <td>
+            <span class="status-pill status-{{ s_status }}">{{ s_status|capitalize }}</span>
+          </td>
+          <td>
+            {% if s.id == g.admin.id %}
+              <span class="muted">Current session</span>
+            {% elif s.role != 'kitchen' %}
+              <span class="muted">Admin</span>
+            {% else %}
+              <form method="post" action="/admin/accounts/staff/{{ s.id }}/status" class="inline-form">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="{{ 'reactivate' if s_status == 'suspended' else 'suspend' }}">
+                {% if s_status == 'suspended' %}
+                <button type="submit" class="button secondary button-sm">Reactivate</button>
+                {% else %}
+                <button type="submit" class="button danger-outline button-sm">Revoke / Suspend</button>
+                {% endif %}
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No staff accounts found.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

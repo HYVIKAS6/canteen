@@ -75,6 +75,18 @@ Use a dedicated project VM for the example Nginx site. Ensure /opt/mit-bite sour
 
 Capture the menu, filled order form and confirmation from this run. Also capture the actual Horizon instance, image/flavor, security group, approved network, service status, remote browser, kitchen queue and persisted ticket after reboot. Protect the private ticket URL in shared screenshots.
 
+## Email recovery and optional sandbox payments
+
+Set these optional environment variables in `.env` (Windows) or `/etc/mit-bite.env` (Ubuntu VM) to enable live SMTP password recovery / email verification and sandbox online payments:
+
+- **SMTP Email Recovery:**
+  - `MIT_BITE_MAIL_MODE=smtp` (or `outbox` in automated tests; defaults to `disabled` when `MIT_BITE_SMTP_HOST` is unset — never fabricates sent notices or prints reset links on public pages)
+  - `MIT_BITE_SMTP_HOST`, `MIT_BITE_SMTP_PORT` (default `587`), `MIT_BITE_SMTP_USER`, `MIT_BITE_SMTP_PASS`, `MIT_BITE_SMTP_TLS=1`, `MIT_BITE_MAIL_FROM`
+  - **Admin without verified email recovery:** run the authenticated VM-operator CLI command via SSH or PowerShell: `python -m flask --app run reset-admin-password <username>`
+- **Optional Sandbox Payments:**
+  - `MIT_BITE_PAYMENT_KEY_ID`, `MIT_BITE_PAYMENT_KEY_SECRET`, `MIT_BITE_PAYMENT_WEBHOOK_SECRET` (HMAC-SHA256 verification on `/api/payments/verify/<reference>` and `/api/payments/webhook`)
+  - `MIT_BITE_DEMO_PAYMENT_CLAIM=1` (default `1`; enables the student `"I've paid"` claim flow for academic demonstration, always requiring manual staff/admin verification before marking `Paid`)
+
 ## Verification and storage
 Run `python -m unittest discover -s tests -v` using the virtual environment. Tests use temporary databases. Live data defaults to instance/canteen.sqlite3. Back up using SQLite's backup API or stop the service before copying the entire instance directory, including uploads. Keep the session secret private and stable. Guest orders placed with this version use the original browser session. Pre-account tickets retain their original private bearer links. New signed-in tickets are accessible from the customer's account.
 

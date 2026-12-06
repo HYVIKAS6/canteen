@@ -1,6 +1,18 @@
 CREATE TABLE IF NOT EXISTS admins (
  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
- role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','kitchen')), version INTEGER NOT NULL DEFAULT 1
+ role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','kitchen')), version INTEGER NOT NULL DEFAULT 1,
+ full_name TEXT NOT NULL DEFAULT '',
+ email TEXT NOT NULL DEFAULT '',
+ email_verified INTEGER NOT NULL DEFAULT 0,
+ status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')),
+ created_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS admins_email_uq ON admins(lower(email)) WHERE email != '';
+CREATE TABLE IF NOT EXISTS departments (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+ active INTEGER NOT NULL DEFAULT 1,
+ sort_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS menu (
@@ -30,7 +42,25 @@ CREATE TABLE IF NOT EXISTS orders (
  slot TEXT NOT NULL REFERENCES pickup_slots(starts), created TEXT NOT NULL,
  total INTEGER NOT NULL CHECK(total >= 0), status TEXT NOT NULL DEFAULT 'Placed'
  CHECK(status IN ('Placed','Accepted','Preparing','Ready','Collected','Cancelled','Rejected')),
- demo INTEGER NOT NULL DEFAULT 0
+ demo INTEGER NOT NULL DEFAULT 0,
+ fulfilment_mode TEXT NOT NULL DEFAULT 'schedule',
+ payment_method TEXT NOT NULL DEFAULT 'cash',
+ payment_status TEXT NOT NULL DEFAULT 'awaiting_payment',
+ payment_note TEXT NOT NULL DEFAULT '',
+ payment_provider_ref TEXT NOT NULL DEFAULT '',
+ payment_verified_by INTEGER,
+ payment_verified_name TEXT NOT NULL DEFAULT '',
+ payment_verified_at TEXT NOT NULL DEFAULT '',
+ assigned_staff_id INTEGER,
+ assigned_staff_name TEXT NOT NULL DEFAULT '',
+ assigned_at TEXT NOT NULL DEFAULT '',
+ collected_by INTEGER,
+ collected_at TEXT NOT NULL DEFAULT '',
+ deleted_at TEXT,
+ deleted_by INTEGER,
+ deleted_by_name TEXT NOT NULL DEFAULT '',
+ delete_reason TEXT NOT NULL DEFAULT '',
+ payment_disposition TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS order_items (
  order_id INTEGER REFERENCES orders(id), item_id INTEGER REFERENCES menu(id),
@@ -54,8 +84,18 @@ CREATE INDEX IF NOT EXISTS history_order ON status_history(order_id,id);
 CREATE INDEX IF NOT EXISTS order_items_menu ON order_items(item_id);
 CREATE INDEX IF NOT EXISTS inventory_menu ON inventory(item_id);
 CREATE TABLE IF NOT EXISTS customers (
- id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL
+ id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL,
+ role TEXT NOT NULL DEFAULT 'student' CHECK(role IN ('student','faculty')),
+ full_name TEXT NOT NULL DEFAULT '',
+ usn TEXT NOT NULL DEFAULT '',
+ department TEXT NOT NULL DEFAULT '',
+ email TEXT NOT NULL DEFAULT '',
+ email_verified INTEGER NOT NULL DEFAULT 0,
+ status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('pending','approved','rejected','suspended')),
+ session_version INTEGER NOT NULL DEFAULT 1,
+ created_at TEXT NOT NULL DEFAULT ''
 );
+CREATE UNIQUE INDEX IF NOT EXISTS customers_email_uq ON customers(lower(email)) WHERE email != '';
 CREATE TABLE IF NOT EXISTS order_owners (
  order_id INTEGER PRIMARY KEY REFERENCES orders(id), customer_id INTEGER REFERENCES customers(id),
  guest_key TEXT, CHECK((customer_id IS NULL) != (guest_key IS NULL))
@@ -74,3 +114,24 @@ CREATE INDEX IF NOT EXISTS orders_created_status ON orders(created, status);
 CREATE INDEX IF NOT EXISTS menu_active_cat ON menu(archived, category_id, id);
 CREATE INDEX IF NOT EXISTS history_order_status ON status_history(order_id, status);
 CREATE INDEX IF NOT EXISTS audit_created ON audit_logs(created DESC);
+CREATE INDEX IF NOT EXISTS orders_deleted_slot ON orders(deleted_at, slot, status);
+CREATE INDEX IF NOT EXISTS orders_token ON orders(token);
+CREATE TABLE IF NOT EXISTS auth_tokens (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ user_type TEXT NOT NULL CHECK(user_type IN ('customer','admin')),
+ user_id INTEGER NOT NULL,
+ purpose TEXT NOT NULL CHECK(purpose IN ('verify_email','reset_password')),
+ token_hash TEXT NOT NULL UNIQUE,
+ expires_at TEXT NOT NULL,
+ used_at TEXT,
+ created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payment_events (
+ provider_event_id TEXT PRIMARY KEY,
+ order_id INTEGER REFERENCES orders(id),
+ event_type TEXT NOT NULL,
+ amount INTEGER NOT NULL,
+ currency TEXT NOT NULL,
+ payload_summary TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL
+);

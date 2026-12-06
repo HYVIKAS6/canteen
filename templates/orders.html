@@ -1,15 +1,45 @@
 {% extends 'base.html' %}
 {% block title %}My orders • MIT BITE{% endblock %}
 {% block content %}
+{% set customer = current_customer() if current_customer is defined else None %}
+{% set p_labels = payment_labels if payment_labels is defined else {} %}
+{% set p_fallback = {'awaiting_payment': 'Awaiting Payment', 'pending_provider': 'Pending Online Payment', 'reported_paid': 'Payment Reported', 'pending_verification': 'Pending Verification', 'paid': 'Paid', 'failed': 'Payment Failed', 'refund_pending': 'Refund Pending', 'refunded': 'Refunded'} %}
 <section class="shell ticket-wrap orders-wrap">
 <div class="panel form-stack">
 <div class="orders-head">
 <div>
 <div class="eyebrow">ORDER HISTORY</div>
+<div class="orders-title-row">
 <h1>My orders</h1>
+{% if customer %}
+{% set app_status = customer.status|default('pending') %}
+<span class="status-pill {{ 'state-approved' if app_status == 'approved' else ('state-rejected' if app_status == 'rejected' else 'state-placed') }}">{{ 'Approved' if app_status == 'approved' else ('Rejected' if app_status == 'rejected' else 'Pending approval') }}</span>
+{% endif %}
 </div>
-{% if session.get('customer') %}<form method="post" action="/customer/logout"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="button secondary">Sign out {{ session.username }}</button></form>{% endif %}
+{% if customer %}<p class="muted">{{ customer.full_name }}{% if customer.department %} · {{ customer.department }}{% endif %}{% if customer.role != 'faculty' and customer.usn %} · {{ customer.usn }}{% endif %}</p>{% endif %}
 </div>
+{% if customer or session.get('customer') %}<form method="post" action="/customer/logout"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="button secondary" type="submit">Sign out</button></form>{% endif %}
+</div>
+
+{% if customer and not customer.email_verified %}
+<div class="verify-banner" role="status">
+<div>
+<strong>Verify your email address</strong>
+<p class="muted">We sent a verification link to {{ customer.email }}. Verify your email to keep recovery active.</p>
+</div>
+<form method="post" action="/account/resend-verification">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<button type="submit" class="button secondary btn-sm">Resend verification</button>
+</form>
+</div>
+{% endif %}
+
+{% if customer and customer.status == 'pending' %}
+<p class="notice" role="status">Your account is pending canteen admin approval. You can browse the menu now and place orders once approved.</p>
+{% elif customer and customer.status == 'rejected' %}
+<p class="form-error" role="alert">Your account was rejected by the canteen admin. Contact the canteen office for assistance.</p>
+{% endif %}
+
 {% set active_status = status_filter if status_filter is defined else (request.args.get('status') or 'All') %}
 {% set filter_tabs = [('All', 'All'), ('Placed', 'Placed'), ('Preparing', 'Preparing'), ('Ready', 'Ready'), ('Collected', 'Collected'), ('Cancelled', 'Cancelled')] %}
 <nav class="status-pills" aria-label="Filter orders by status">
@@ -19,13 +49,19 @@
 </nav>
 <div class="orders-list">
 {% for order in orders %}
+{% set pay_status = order.payment_status if order.payment_status is defined and order.payment_status else 'awaiting_payment' %}
+{% set pay_label = p_labels.get(pay_status) or p_fallback.get(pay_status, pay_status|replace('_', ' ')|title) %}
+{% set fulfilment = order.fulfilment_mode if order.fulfilment_mode is defined and order.fulfilment_mode else 'schedule' %}
 <article class="order-card">
 <div class="order-card-top">
 <a class="order-token-link" href="{{ url_for('student.receipt',reference=order.reference) }}">{{ order.token }}</a>
+<div class="order-pill-group">
 <span class="status-pill state-{{ order.status|lower }}">{{ labels.get(order.status, order.status) }}</span>
+<span class="status-pill state-pay-{{ pay_status|replace('_', '-') }}">{{ pay_label }}</span>
+</div>
 </div>
 <div class="order-card-meta">
-<span>{{ icon('clock', 15) }} {{ order.slot|pickup }} IST</span>
+<span>{{ icon('zap' if fulfilment == 'instant' else 'clock', 15) }} {{ 'Instant Pickup' if fulfilment == 'instant' else 'Scheduled Pickup' }}{% if order.slot %} · {{ order.slot|pickup }} IST{% endif %}</span>
 <strong class="order-card-total">{{ order.total|money }}</strong>
 </div>
 <div class="order-card-actions">
@@ -44,7 +80,7 @@
 <p class="empty">{{ 'No ' ~ active_status|lower ~ ' orders found.' if active_status != 'All' else 'Your orders will appear here once you checkout.' }}</p>
 {% endfor %}
 </div>
-{% if not session.get('customer') %}<a class="text-link" href="/account/login">Student sign-in or registration</a>{% endif %}
+{% if not customer and not session.get('customer') %}<a class="text-link" href="/account/login">Sign in or create an account</a>{% endif %}
 </div>
 </section>
 {% endblock %}

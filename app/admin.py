@@ -27,13 +27,31 @@ from flask import (
 from PIL import Image, ImageOps
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import IST, LABELS, STAGES, TRANSITIONS, audit_log, db, instance, now, settings, timestamp
+from . import (
+    IST,
+    LABELS,
+    PAYMENT_LABELS,
+    STAGES,
+    TRANSITIONS,
+    audit_log,
+    check_rate_limit,
+    db,
+    instance,
+    is_valid_full_name,
+    is_valid_gmail,
+    is_valid_usn,
+    now,
+    settings,
+    timestamp,
+)
+from .mailer import consume_auth_token, issue_auth_token, mail_mode, send_email
 
 admin = Blueprint('admin', __name__)
 DUMMY_PASSWORD = generate_password_hash(secrets.token_urlsafe(32))
 TIME_RE = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
 SLOT_RE = re.compile(r'\d{4}-\d{2}-\d{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]\+05:30')
+USERNAME_RE = re.compile(r'[a-z0-9_]{3,32}')
 NEXT_STEP = {
     'Placed': ('Preparing', 'Start preparing'),
     'Accepted': ('Preparing', 'Start preparing'),
@@ -41,6 +59,85 @@ NEXT_STEP = {
     'Ready': ('Collected', 'Mark collected'),
 }
 KITCHEN_STATUS_FILTERS = ('active', 'all', 'Placed', 'Accepted', 'Preparing', 'Ready', 'Collected', 'Cancelled', 'Rejected')
+ACCOUNT_TABS = ('pending', 'approved', 'rejected', 'suspended', 'all', 'staff')
+CUSTOMER_STATUS_ACTIONS = {
+    'approve': 'approved',
+    'approved': 'approved',
+    'reject': 'rejected',
+    'rejected': 'rejected',
+    'suspend': 'suspended',
+    'suspended': 'suspended',
+    'reactivate': 'approved',
+    'active': 'approved',
+}
+STAFF_STATUS_ACTIONS = {
+    'suspend': 'suspended',
+    'suspended': 'suspended',
+    'revoke': 'suspended',
+    'reactivate': 'active',
+    'activate': 'active',
+    'active': 'active',
+}
+ORDER_SEARCH_STATUSES = ('all', 'Placed', 'Accepted', 'Preparing', 'Ready', 'Collected', 'Cancelled', 'Rejected')
+HANDOFF_STATUS_FILTERS = ('active', 'all', 'Placed', 'Accepted', 'Preparing', 'Ready', 'Collected')
+HANDOFF_PAYMENT_FILTERS = (
+    'all',
+    'unpaid',
+    'reported',
+    'paid',
+    'awaiting_payment',
+    'pending_verification',
+    'reported_paid',
+    'failed',
+    'refund_pending',
+    'refunded',
+)
+PAYMENT_DISPOSITIONS = (
+    'Cash refunded',
+    'Online refund initiated',
+    'Adjustment recorded',
+    'Retained — completed sale',
+)
+DELETE_REASONS = (
+    'Duplicate order',
+    'Student requested cancellation',
+    'Unpaid no-show',
+    'Kitchen unable to fulfil',
+    'Test / demo entry',
+)
+
+
+def _clear_admin_session():
+    """Remove all staff/admin authentication keys from the current session."""
+    for key in ('admin_id', 'version', 'expires', 'admin_name'):
+        session.pop(key, None)
+
+
+def _display_name(user):
+    """Return the staff/admin display name, falling back to username."""
+    if not user:
+        return ''
+    keys = user.keys() if hasattr(user, 'keys') else ()
+    full_name = user['full_name'] if 'full_name' in keys else ''
+    return (full_name or '').strip() or user['username']
+
+
+def _wants_json():
+    return request.headers.get('X-Requested-With') == 'fetch' or request.is_json
+
+
+def _payment_status_label(status_value):
+    raw = (status_value or 'awaiting_payment').strip().lower()
+    if raw in ('pending_verification', 'reported_paid', 'reported', 'submitted'):
+        return 'Payment reported — awaiting verification'
+    return PAYMENT_LABELS.get(raw, raw.replace('_', ' ').capitalize())
+
+
+def _payment_method_label(method_value):
+    raw = (method_value or 'cash').strip().lower()
+    if 'online' in raw or 'upi' in raw or raw in ('card', 'razorpay', 'cashfree'):
+        return PAYMENT_LABELS.get(raw, 'Pay Online')
+    return PAYMENT_LABELS.get(raw, 'Cash at Pickup')
 
 
 def authorized(*roles):
@@ -48,10 +145,16 @@ def authorized(*roles):
         @wraps(view)
         def guarded(*args, **kwargs):
             user = db().execute('SELECT * FROM admins WHERE id=?', (session.get('admin_id'),)).fetchone()
-            if not user or user['version'] != session.get('version') or time.time() >= session.get('expires', 0):
-                if request.method == 'GET' and not request.path.startswith('/api/'):
-                    return redirect(url_for('admin.login'))
-                abort(403)
+            if (
+                not user
+                or user['status'] != 'active'
+                or user['version'] != session.get('version')
+                or time.time() >= session.get('expires', 0)
+            ):
+                _clear_admin_session()
+                if request.method != 'GET' or request.path.startswith('/api/'):
+                    abort(403)
+                return redirect(url_for('admin.login'))
             if user['role'] not in roles:
                 abort(403)
             g.admin = user
@@ -109,11 +212,29 @@ def login():
             connection.execute("""
                 INSERT INTO login_limits VALUES(?,1,?) ON CONFLICT(identity) DO UPDATE SET attempts=attempts+1
             """, (identity, epoch))
-        user = connection.execute('SELECT * FROM admins WHERE username=?', (username,)).fetchone()
+        user = connection.execute('SELECT * FROM admins WHERE lower(username)=?', (username,)).fetchone()
         valid = len(password) <= 128 and check_password_hash(user['password'] if user else DUMMY_PASSWORD, password)
         if user and valid:
+            if user['status'] == 'suspended' or user['status'] != 'active':
+                with connection:
+                    audit_log(
+                        connection,
+                        'staff' if user['role'] == 'kitchen' else 'admin',
+                        user['id'],
+                        user['username'],
+                        'admin_login_suspended',
+                        'admin',
+                        str(user['id']),
+                        '',
+                    )
+                return render_template('login.html', error='This account has been suspended.'), 403
             session.clear()
-            session.update(admin_id=user['id'], version=user['version'], expires=epoch + 7200)
+            session.update(
+                admin_id=user['id'],
+                version=user['version'],
+                expires=epoch + 7200,
+                admin_name=_display_name(user),
+            )
             return redirect(url_for('admin.dashboard' if user['role'] == 'admin' else 'admin.kitchen'))
         return render_template('login.html', error='Invalid username or password.'), 401
     return render_template('login.html')
@@ -124,6 +245,212 @@ def login():
 def logout():
     session.clear()
     return redirect(url_for('admin.login'))
+
+
+@admin.route('/admin/forgot-password', methods=['GET', 'POST'])
+def forgot_password():
+    mode = mail_mode()
+    mail_configured = mode != 'disabled'
+    if request.method == 'GET':
+        admin_help = (not mail_configured) or request.args.get('guide') == 'admin'
+        return render_template(
+            'admin_forgot.html',
+            message=None,
+            error=None,
+            admin_cli_help=admin_help,
+            admin_username='',
+            mail_configured=mail_configured,
+            mail_mode=mode,
+            identifier='',
+        )
+
+    connection = db()
+    check_rate_limit(connection, 'admin_password_reset', request.remote_addr or 'unknown', 10, 900)
+    identifier = (request.form.get('identifier') or '').strip()[:120]
+    if not identifier:
+        return render_template(
+            'admin_forgot.html',
+            message=None,
+            error='Enter your username or verified recovery Gmail address.',
+            admin_cli_help=not mail_configured,
+            admin_username='',
+            mail_configured=mail_configured,
+            mail_mode=mode,
+            identifier='',
+        ), 400
+
+    user = connection.execute(
+        "SELECT * FROM admins WHERE lower(username)=lower(?) OR (email != '' AND lower(email)=lower(?))",
+        (identifier, identifier),
+    ).fetchone()
+
+    if (
+        user
+        and user['status'] == 'active'
+        and user['email']
+        and user['email_verified'] == 1
+        and mail_configured
+    ):
+        with connection:
+            connection.execute('BEGIN IMMEDIATE')
+            token = issue_auth_token(connection, 'admin', user['id'], 'reset_password')
+            audit_log(
+                connection,
+                'system',
+                user['id'],
+                user['username'],
+                'admin_password_reset_requested',
+                'admin',
+                str(user['id']),
+                '',
+            )
+        reset_url = url_for('admin.reset_password', token=token, _external=True)
+        send_email(
+            user['email'],
+            'MIT BITE Staff Password Reset',
+            (
+                f"Hello {_display_name(user)},\n\n"
+                f"A password reset was requested for your MIT BITE account ({user['username']}).\n"
+                f"Open this single-use link to set a new password:\n{reset_url}\n\n"
+                "If you did not request this, you can safely ignore this email."
+            ),
+        )
+        return render_template(
+            'admin_forgot.html',
+            message='If an active account with a verified recovery email matches, a password reset link has been sent.',
+            error=None,
+            admin_cli_help=False,
+            admin_username='',
+            mail_configured=mail_configured,
+            mail_mode=mode,
+            identifier='',
+        )
+
+    if (user and user['role'] == 'admin') or not mail_configured or request.form.get('guide') == 'admin':
+        return render_template(
+            'admin_forgot.html',
+            message=None,
+            error=None,
+            admin_cli_help=True,
+            admin_username=user['username'] if (user and user['role'] == 'admin') else '',
+            mail_configured=mail_configured,
+            mail_mode=mode,
+            identifier=identifier,
+        )
+
+    return render_template(
+        'admin_forgot.html',
+        message='If an active account with a verified recovery email matches, a password reset link has been sent.',
+        error=None,
+        admin_cli_help=False,
+        admin_username='',
+        mail_configured=mail_configured,
+        mail_mode=mode,
+        identifier='',
+    )
+
+
+@admin.route('/admin/reset-password/<token>', methods=['GET', 'POST'])
+def reset_password(token):
+    if not token or len(token) > 256:
+        return render_template(
+            'admin_reset.html',
+            token=token,
+            token_invalid=True,
+            error='This password reset link is invalid or has expired.',
+        ), 400
+
+    if request.method == 'GET':
+        return render_template(
+            'admin_reset.html',
+            token=token,
+            token_invalid=False,
+            error=None,
+        )
+
+    password = request.form.get('password', '')
+    confirm = request.form.get('confirm')
+    if not 12 <= len(password) <= 128:
+        return render_template(
+            'admin_reset.html',
+            token=token,
+            token_invalid=False,
+            error='Password must be between 12 and 128 characters.',
+        ), 400
+    if confirm is not None and password != confirm:
+        return render_template(
+            'admin_reset.html',
+            token=token,
+            token_invalid=False,
+            error='Passwords do not match.',
+        ), 400
+
+    connection = db()
+    check_rate_limit(connection, 'admin_password_reset', request.remote_addr or 'unknown', 10, 900)
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        admin_id = consume_auth_token(connection, token, 'admin', 'reset_password')
+        if not admin_id:
+            return render_template(
+                'admin_reset.html',
+                token=token,
+                token_invalid=True,
+                error='This password reset link is invalid or has expired.',
+            ), 400
+        user = connection.execute('SELECT * FROM admins WHERE id=?', (admin_id,)).fetchone()
+        if not user or user['status'] != 'active':
+            return render_template(
+                'admin_reset.html',
+                token=token,
+                token_invalid=True,
+                error='This account is not active.',
+            ), 403
+        connection.execute(
+            'UPDATE admins SET password=?, version=version+1 WHERE id=?',
+            (generate_password_hash(password), user['id']),
+        )
+        audit_log(
+            connection,
+            'admin' if user['role'] == 'admin' else 'staff',
+            user['id'],
+            user['username'],
+            'password_reset_completed',
+            'admin',
+            str(user['id']),
+            '',
+        )
+
+    session.clear()
+    flash('Password reset complete. Sign in with your new password.')
+    return redirect(url_for('admin.login'), code=303)
+
+
+@admin.get('/admin/verify-email/<token>')
+def verify_staff_email(token):
+    if not token or len(token) > 256:
+        abort(400, 'Invalid verification link.')
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        admin_id = consume_auth_token(connection, token, 'admin', 'verify_email')
+        if not admin_id:
+            abort(400, 'This email verification link is invalid or has expired.')
+        user = connection.execute('SELECT * FROM admins WHERE id=?', (admin_id,)).fetchone()
+        if not user:
+            abort(404)
+        connection.execute('UPDATE admins SET email_verified=1 WHERE id=?', (admin_id,))
+        audit_log(
+            connection,
+            'admin' if user['role'] == 'admin' else 'staff',
+            user['id'],
+            user['username'],
+            'admin_email_verified',
+            'admin',
+            str(admin_id),
+            '',
+        )
+    flash('Recovery email verified. You can sign in now.')
+    return redirect(url_for('admin.login'), code=303)
 
 
 def popularity():
@@ -138,7 +465,7 @@ def schedule():
     return db().execute("""
         SELECT p.starts, p.closed, p.capacity AS custom_capacity, COUNT(o.id) AS used
         FROM pickup_slots p
-        LEFT JOIN orders o ON o.slot=p.starts AND o.status NOT IN ('Cancelled','Rejected')
+        LEFT JOIN orders o ON o.slot=p.starts AND o.deleted_at IS NULL AND o.status NOT IN ('Cancelled','Rejected')
         WHERE p.starts LIKE ? GROUP BY p.starts ORDER BY p.starts
     """, (f'{now().date()}%',)).fetchall()
 
@@ -187,6 +514,7 @@ def compute_analytics(connection, range_key='today', start_str=None, end_str=Non
             COALESCE(SUM(CASE WHEN status IN ('Cancelled','Rejected') THEN 1 ELSE 0 END), 0) AS cancelled_orders
         FROM orders
         WHERE substr(created, 1, 10) BETWEEN ? AND ?
+          AND (deleted_at IS NULL OR status='Collected')
     """, (start_iso, end_iso)).fetchone()
 
     prep_rows = connection.execute("""
@@ -196,6 +524,7 @@ def compute_analytics(connection, range_key='today', start_str=None, end_str=Non
         FROM status_history h
         JOIN orders o ON o.id = h.order_id
         WHERE substr(o.created, 1, 10) BETWEEN ? AND ?
+          AND (o.deleted_at IS NULL OR o.status='Collected')
           AND h.status IN ('Placed', 'Ready')
         GROUP BY h.order_id
         HAVING placed_at IS NOT NULL AND ready_at IS NOT NULL
@@ -240,6 +569,7 @@ def compute_analytics(connection, range_key='today', start_str=None, end_str=Non
                    COALESCE(SUM(CASE WHEN status='Collected' THEN total ELSE 0 END), 0) AS value
             FROM orders
             WHERE substr(created, 1, 10) BETWEEN ? AND ?
+              AND (deleted_at IS NULL OR status='Collected')
             GROUP BY window
             ORDER BY window ASC
         """, (start_iso, end_iso)).fetchall()
@@ -263,6 +593,7 @@ def compute_analytics(connection, range_key='today', start_str=None, end_str=Non
             LEFT JOIN menu m ON m.id = i.item_id
             LEFT JOIN categories c ON c.id = m.category_id
             WHERE substr(o.created, 1, 10) BETWEEN ? AND ?
+              AND (o.deleted_at IS NULL OR o.status='Collected')
               AND o.status NOT IN ('Cancelled', 'Rejected')
             GROUP BY i.item_id, i.name
             ORDER BY portions DESC, value DESC
@@ -275,6 +606,7 @@ def compute_analytics(connection, range_key='today', start_str=None, end_str=Non
         SELECT status, COUNT(*) AS count
         FROM orders
         WHERE substr(created, 1, 10) BETWEEN ? AND ?
+          AND (deleted_at IS NULL OR status='Collected')
         GROUP BY status
     """, (start_iso, end_iso)).fetchall():
         status_counts[row['status']] = row['count']
@@ -305,9 +637,9 @@ def dashboard():
     today = f'{now().date()}%'
     metrics = connection.execute("""
         SELECT status,COUNT(*) AS count,SUM(total) AS value FROM orders
-        WHERE created LIKE ? GROUP BY status
+        WHERE created LIKE ? AND (deleted_at IS NULL OR status='Collected') GROUP BY status
     """, (today,)).fetchall()
-    recent = connection.execute('SELECT * FROM orders ORDER BY id DESC LIMIT 8').fetchall()
+    recent = connection.execute('SELECT * FROM orders WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 8').fetchall()
     low = connection.execute('SELECT * FROM menu WHERE archived=0 AND stock<=low_stock ORDER BY stock').fetchall()
     analytics = compute_analytics(
         connection,
@@ -349,7 +681,7 @@ def _build_kitchen_data(connection):
     selected_status = raw_status if raw_status in KITCHEN_STATUS_FILTERS else 'active'
     token_query = (request.args.get('token') or '').strip()[:40]
 
-    conditions = []
+    conditions = ['o.deleted_at IS NULL']
     params = []
     if selected_status == 'active':
         conditions.append("o.status IN ('Placed', 'Accepted', 'Preparing', 'Ready')")
@@ -412,6 +744,11 @@ def _build_kitchen_data(connection):
             'total': row['total'],
             'total_label': _money(row['total']),
             'status': row['status'],
+            'payment_status': row['payment_status'],
+            'payment_status_label': _payment_status_label(row['payment_status']),
+            'payment_method': row['payment_method'],
+            'payment_method_label': _payment_method_label(row['payment_method']),
+            'assigned_staff_name': row['assigned_staff_name'],
             'demo': bool(row['demo']),
             'next_status': next_status,
             'next_label': next_label,
@@ -436,7 +773,7 @@ def _build_kitchen_data(connection):
 
     counts = {'Placed': 0, 'Preparing': 0, 'Ready': 0, 'Collected': 0, 'active': 0}
     for row in connection.execute(
-        'SELECT status, COUNT(*) AS cnt FROM orders WHERE slot LIKE ? GROUP BY status',
+        'SELECT status, COUNT(*) AS cnt FROM orders WHERE slot LIKE ? AND deleted_at IS NULL GROUP BY status',
         (f'{selected_date}%',),
     ).fetchall():
         if row['status'] in counts:
@@ -477,6 +814,18 @@ def api_kitchen():
     )
 
 
+def _apply_handoff_collected(connection, order, created):
+    """Validate Ready + paid prerequisites and record order collection."""
+    if order['status'] != 'Ready':
+        abort(400, 'Order must be Ready before confirming handoff.')
+    if order['payment_status'] != 'paid':
+        abort(400, 'Confirm or record payment before marking Collected.')
+    connection.execute(
+        "UPDATE orders SET status='Collected', collected_by=?, collected_at=? WHERE id=?",
+        (g.admin['id'], created, order['id']),
+    )
+
+
 @admin.post('/admin/orders/<int:order_id>/status')
 @authorized('admin', 'kitchen')
 def change_status(order_id):
@@ -486,24 +835,27 @@ def change_status(order_id):
     with connection:
         connection.execute('BEGIN IMMEDIATE')
         order = connection.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
-        if not order:
+        if not order or order['deleted_at'] is not None:
             abort(404)
-        if target not in TRANSITIONS.get(order['status'], ()):
-            abort(400, 'That transition is no longer available. Reload the kitchen board.')
         created = timestamp()
-        if target in ('Cancelled', 'Rejected') and not order['demo']:
-            items = connection.execute('SELECT item_id,quantity FROM order_items WHERE order_id=?', (order_id,))
-            for item in items:
-                connection.execute('UPDATE menu SET stock=stock+? WHERE id=?', (item['quantity'], item['item_id']))
-                connection.execute("""
-                    INSERT INTO inventory(item_id,order_id,delta,reason,created) VALUES(?,?,?,'Restored',?)
-                """, (item['item_id'], order_id, item['quantity'], created))
-        connection.execute('UPDATE orders SET status=? WHERE id=?', (target, order_id))
+        if target == 'Collected':
+            _apply_handoff_collected(connection, order, created)
+        else:
+            if target not in TRANSITIONS.get(order['status'], ()):
+                abort(400, 'That transition is no longer available. Reload the kitchen board.')
+            if target in ('Cancelled', 'Rejected') and not order['demo']:
+                items = connection.execute('SELECT item_id,quantity FROM order_items WHERE order_id=?', (order_id,))
+                for item in items:
+                    connection.execute('UPDATE menu SET stock=stock+? WHERE id=?', (item['quantity'], item['item_id']))
+                    connection.execute("""
+                        INSERT INTO inventory(item_id,order_id,delta,reason,created) VALUES(?,?,?,'Restored',?)
+                    """, (item['item_id'], order_id, item['quantity'], created))
+            connection.execute('UPDATE orders SET status=? WHERE id=?', (target, order_id))
         connection.execute('INSERT INTO status_history(order_id,status,created) VALUES(?,?,?)',
                            (order_id, target, created))
         audit_log(
             connection,
-            'staff',
+            'staff' if g.admin['role'] == 'kitchen' else 'admin',
             g.admin['id'],
             g.admin['username'],
             f'order_status_{target.lower()}',
@@ -511,7 +863,7 @@ def change_status(order_id):
             str(order_id),
             f'from={order["status"]} to={target}',
         )
-    if request.headers.get('X-Requested-With') == 'fetch' or request.is_json:
+    if _wants_json():
         return jsonify(ok=True, status=target, order_id=order_id)
     return redirect(
         url_for(
@@ -522,6 +874,755 @@ def change_status(order_id):
         ),
         code=303,
     )
+
+
+def _build_handoff_data(connection):
+    """Query active/collected orders for the payment verification and handoff desk."""
+    clock = now()
+    today_date = str(clock.date())
+    tomorrow_date = str(clock.date() + timedelta(days=1))
+    raw_date = request.args.get('date')
+    selected_date = _parse_date_str(raw_date, today_date) if (raw_date and raw_date.strip().lower() != 'all') else ''
+    raw_status = (request.args.get('status') or 'active').strip()
+    selected_status = raw_status if raw_status in HANDOFF_STATUS_FILTERS else 'active'
+    raw_payment = (request.args.get('payment_status') or 'all').strip().lower()
+    selected_payment = raw_payment if raw_payment in HANDOFF_PAYMENT_FILTERS else 'all'
+    token_query = (request.args.get('token') or '').strip()[:40]
+
+    conditions = ["o.deleted_at IS NULL", "o.status NOT IN ('Cancelled', 'Rejected')"]
+    params = []
+
+    if selected_date:
+        conditions.append('o.slot LIKE ?')
+        params.append(f'{selected_date}%')
+
+    if selected_status == 'active':
+        conditions.append("o.status IN ('Placed', 'Accepted', 'Preparing', 'Ready')")
+    elif selected_status != 'all':
+        conditions.append('o.status = ?')
+        params.append(selected_status)
+
+    if selected_payment == 'unpaid':
+        conditions.append("lower(o.payment_status) IN ('awaiting_payment', 'unpaid', 'failed')")
+    elif selected_payment == 'reported':
+        conditions.append("lower(o.payment_status) IN ('pending_verification', 'reported_paid', 'reported', 'submitted')")
+    elif selected_payment != 'all':
+        conditions.append('lower(o.payment_status) = ?')
+        params.append(selected_payment)
+
+    if token_query:
+        conditions.append('instr(lower(o.token), lower(?)) > 0')
+        params.append(token_query)
+
+    where_sql = ' AND '.join(conditions)
+    rows = connection.execute(f"""
+        SELECT o.*, COALESCE(GROUP_CONCAT(i.quantity || ' × ' || i.name, ' · '), '') AS summary
+        FROM orders o
+        LEFT JOIN order_items i ON i.order_id = o.id
+        WHERE {where_sql}
+        GROUP BY o.id
+        ORDER BY CASE WHEN o.status='Ready' THEN 0 WHEN o.status='Preparing' THEN 1 WHEN o.status='Collected' THEN 3 ELSE 2 END,
+                 o.slot ASC, o.id ASC
+    """, params).fetchall()
+
+    orders_list = []
+    for row in rows:
+        slot_dt = _parse_ist(row['slot'])
+        orders_list.append({
+            'id': row['id'],
+            'token': row['token'],
+            'guest': row['guest'],
+            'usn': row['usn'],
+            'summary': row['summary'],
+            'notes': row['notes'],
+            'total': row['total'],
+            'total_label': _money(row['total']),
+            'payment_method': row['payment_method'],
+            'payment_method_label': _payment_method_label(row['payment_method']),
+            'payment_status': row['payment_status'],
+            'payment_status_label': _payment_status_label(row['payment_status']),
+            'payment_note': row['payment_note'],
+            'slot': row['slot'],
+            'slot_label': slot_dt.strftime('%d %b · %I:%M %p').lstrip('0'),
+            'status': row['status'],
+            'assigned_staff_id': row['assigned_staff_id'],
+            'assigned_staff_name': row['assigned_staff_name'],
+            'assigned_at': row['assigned_at'],
+            'payment_verified_by': row['payment_verified_by'],
+            'payment_verified_name': row['payment_verified_name'],
+            'payment_verified_at': row['payment_verified_at'],
+            'collected_by': row['collected_by'],
+            'collected_at': row['collected_at'],
+            'demo': bool(row['demo']),
+        })
+
+    staff_rows = connection.execute("""
+        SELECT id, username, full_name, role
+        FROM admins
+        WHERE status='active' AND role IN ('admin', 'kitchen')
+        ORDER BY CASE WHEN role='kitchen' THEN 0 ELSE 1 END, full_name ASC, username ASC
+    """).fetchall()
+    staff_list = [
+        {
+            'id': row['id'],
+            'username': row['username'],
+            'full_name': _display_name(row),
+            'role': row['role'],
+        }
+        for row in staff_rows
+    ]
+
+    return {
+        'orders': orders_list,
+        'staff_list': staff_list,
+        'staff_members': staff_list,
+        'staff': staff_list,
+        'selected_date': selected_date,
+        'selected_status': selected_status,
+        'selected_payment_status': selected_payment,
+        'token_query': token_query,
+        'today_date': today_date,
+        'tomorrow_date': tomorrow_date,
+        'refreshed_at': clock.strftime('%I:%M:%S %p IST').lstrip('0'),
+    }
+
+
+@admin.get('/admin/handoff')
+@authorized('admin', 'kitchen')
+def handoff():
+    data = _build_handoff_data(db())
+    return render_template('admin_handoff.html', **data)
+
+
+@admin.get('/api/admin/handoff')
+@authorized('admin', 'kitchen')
+def api_handoff():
+    data = _build_handoff_data(db())
+    return jsonify(**data)
+
+
+@admin.post('/admin/orders/<int:order_id>/claim')
+@authorized('admin', 'kitchen')
+def claim_order(order_id):
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        order = connection.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
+        if not order or order['deleted_at'] is not None:
+            abort(404)
+        if order['status'] in ('Cancelled', 'Rejected'):
+            abort(400, 'Cannot claim a cancelled or rejected order.')
+        staff_name = _display_name(g.admin)
+        assigned_at = timestamp()
+        connection.execute(
+            'UPDATE orders SET assigned_staff_id=?, assigned_staff_name=?, assigned_at=? WHERE id=?',
+            (g.admin['id'], staff_name, assigned_at, order_id),
+        )
+        audit_log(
+            connection,
+            'staff' if g.admin['role'] == 'kitchen' else 'admin',
+            g.admin['id'],
+            g.admin['username'],
+            'order_claimed',
+            'order',
+            str(order_id),
+            f'token={order["token"]} assigned_to={g.admin["id"]}',
+        )
+    if _wants_json():
+        return jsonify(ok=True, order_id=order_id, assigned_staff_id=g.admin['id'], assigned_staff_name=staff_name)
+    flash(f"Claimed order {order['token']}.")
+    return redirect(url_for('admin.handoff'), code=303)
+
+
+@admin.post('/admin/orders/<int:order_id>/assign')
+@authorized('admin')
+def assign_order(order_id):
+    payload = request.get_json(silent=True) if request.is_json else None
+    raw_staff_id = request.form.get('staff_id') if not request.is_json else (payload.get('staff_id') if isinstance(payload, dict) else '')
+    raw_staff_str = '' if raw_staff_id is None else str(raw_staff_id).strip()
+
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        order = connection.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
+        if not order or order['deleted_at'] is not None:
+            abort(404)
+        if order['status'] in ('Cancelled', 'Rejected'):
+            abort(400, 'Cannot assign a cancelled or rejected order.')
+
+        if raw_staff_str == '':
+            assigned_id = None
+            staff_name = ''
+            assigned_at = ''
+        else:
+            try:
+                staff_id = int(raw_staff_str)
+            except ValueError:
+                abort(400, 'Select a valid staff member.')
+            staff = connection.execute(
+                "SELECT * FROM admins WHERE id=? AND status='active' AND role IN ('admin', 'kitchen')",
+                (staff_id,),
+            ).fetchone()
+            if not staff:
+                abort(400, 'Selected staff member is not active.')
+            assigned_id = staff['id']
+            staff_name = _display_name(staff)
+            assigned_at = timestamp()
+
+        connection.execute(
+            'UPDATE orders SET assigned_staff_id=?, assigned_staff_name=?, assigned_at=? WHERE id=?',
+            (assigned_id, staff_name, assigned_at, order_id),
+        )
+        audit_log(
+            connection,
+            'admin',
+            g.admin['id'],
+            g.admin['username'],
+            'order_assigned',
+            'order',
+            str(order_id),
+            f'token={order["token"]} assigned_to={assigned_id}',
+        )
+    if _wants_json():
+        return jsonify(ok=True, order_id=order_id, assigned_staff_id=assigned_id, assigned_staff_name=staff_name)
+    flash(
+        f"Assigned order {order['token']} to {staff_name}." if assigned_id else f"Cleared assignment for {order['token']}."
+    )
+    return redirect(url_for('admin.handoff'), code=303)
+
+
+@admin.post('/admin/orders/<int:order_id>/verify-payment')
+@authorized('admin', 'kitchen')
+def verify_payment(order_id):
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        order = connection.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
+        if not order or order['deleted_at'] is not None:
+            abort(404)
+        if order['status'] in ('Cancelled', 'Rejected'):
+            abort(400, 'Cannot verify payment for a cancelled or rejected order.')
+        if order['payment_status'] == 'paid':
+            abort(400, 'Payment has already been confirmed.')
+        verifier_name = _display_name(g.admin)
+        verified_at = timestamp()
+        connection.execute("""
+            UPDATE orders
+            SET payment_status='paid', payment_verified_by=?, payment_verified_name=?, payment_verified_at=?
+            WHERE id=?
+        """, (g.admin['id'], verifier_name, verified_at, order_id))
+        audit_log(
+            connection,
+            'staff' if g.admin['role'] == 'kitchen' else 'admin',
+            g.admin['id'],
+            g.admin['username'],
+            'payment_verified',
+            'order',
+            str(order_id),
+            f'token={order["token"]} method={order["payment_method"]}',
+        )
+    if _wants_json():
+        return jsonify(
+            ok=True,
+            order_id=order_id,
+            payment_status='paid',
+            payment_verified_name=verifier_name,
+            payment_verified_at=verified_at,
+        )
+    flash(f"Payment confirmed for {order['token']}.")
+    return redirect(url_for('admin.handoff'), code=303)
+
+
+@admin.post('/admin/orders/<int:order_id>/handoff')
+@authorized('admin', 'kitchen')
+def confirm_handoff(order_id):
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        order = connection.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
+        if not order or order['deleted_at'] is not None:
+            abort(404)
+        collected_at = timestamp()
+        _apply_handoff_collected(connection, order, collected_at)
+        connection.execute(
+            "INSERT INTO status_history(order_id,status,created) VALUES(?,'Collected',?)",
+            (order_id, collected_at),
+        )
+        audit_log(
+            connection,
+            'staff' if g.admin['role'] == 'kitchen' else 'admin',
+            g.admin['id'],
+            g.admin['username'],
+            'order_handoff_collected',
+            'order',
+            str(order_id),
+            f'token={order["token"]}',
+        )
+    if _wants_json():
+        return jsonify(ok=True, order_id=order_id, status='Collected', collected_at=collected_at)
+    flash(f"Order {order['token']} handed off and marked Collected.")
+    return redirect(url_for('admin.handoff'), code=303)
+
+
+@admin.get('/admin/accounts')
+@admin.get('/admin/accounts', endpoint='accounts_dashboard')
+@authorized('admin')
+def accounts():
+    raw_tab = (request.args.get('tab') or 'pending').strip().lower()
+    tab = raw_tab if raw_tab in ACCOUNT_TABS else 'pending'
+    connection = db()
+
+    if tab in ('pending', 'approved', 'rejected', 'suspended'):
+        customers = connection.execute(
+            'SELECT * FROM customers WHERE status=? ORDER BY id DESC',
+            (tab,),
+        ).fetchall()
+    else:
+        customers = connection.execute('SELECT * FROM customers ORDER BY id DESC').fetchall()
+
+    counts = {'pending': 0, 'approved': 0, 'rejected': 0, 'suspended': 0, 'all': 0, 'staff': 0}
+    for row in connection.execute('SELECT status, COUNT(*) AS cnt FROM customers GROUP BY status').fetchall():
+        if row['status'] in counts:
+            counts[row['status']] = row['cnt']
+        counts['all'] += row['cnt']
+
+    admins_rows = connection.execute(
+        "SELECT * FROM admins ORDER BY CASE WHEN role='admin' THEN 0 ELSE 1 END, id ASC"
+    ).fetchall()
+    counts['staff'] = sum(1 for row in admins_rows if row['role'] == 'kitchen')
+    departments_rows = connection.execute('SELECT * FROM departments ORDER BY sort_order ASC, name ASC').fetchall()
+
+    return render_template(
+        'admin_accounts.html',
+        tab=tab,
+        customers=customers,
+        counts=counts,
+        admins=admins_rows,
+        staff_members=admins_rows,
+        departments=departments_rows,
+        mail_configured=(mail_mode() != 'disabled'),
+    )
+
+
+@admin.post('/admin/accounts/customer/<int:customer_id>/status')
+@authorized('admin')
+def customer_status(customer_id):
+    raw_action = (request.form.get('action') or request.form.get('status') or '').strip().lower()
+    if raw_action not in CUSTOMER_STATUS_ACTIONS:
+        abort(400, 'Invalid customer status action.')
+    new_status = CUSTOMER_STATUS_ACTIONS[raw_action]
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        customer = connection.execute('SELECT * FROM customers WHERE id=?', (customer_id,)).fetchone()
+        if not customer:
+            abort(404)
+        if new_status in ('rejected', 'suspended'):
+            connection.execute(
+                'UPDATE customers SET status=?, session_version=session_version+1 WHERE id=?',
+                (new_status, customer_id),
+            )
+        else:
+            connection.execute('UPDATE customers SET status=? WHERE id=?', (new_status, customer_id))
+        audit_log(
+            connection,
+            'admin',
+            g.admin['id'],
+            g.admin['username'],
+            f'customer_status_{new_status}',
+            'customer',
+            str(customer_id),
+            f'from={customer["status"]} to={new_status}',
+        )
+    flash(f"Updated {customer['username']} to {new_status}.")
+    target_tab = (request.form.get('tab') or 'pending').strip().lower()
+    if target_tab not in ACCOUNT_TABS:
+        target_tab = 'pending'
+    return redirect(url_for('admin.accounts', tab=target_tab), code=303)
+
+
+@admin.post('/admin/accounts/customer/<int:customer_id>/profile')
+@authorized('admin')
+def customer_profile(customer_id):
+    full_name = (request.form.get('full_name') or '').strip()
+    usn = (request.form.get('usn') or '').strip().upper()
+    department = (request.form.get('department') or '').strip()
+    email = (request.form.get('email') or '').strip().lower()
+    raw_verified = request.form.get('email_verified')
+    email_verified = 1 if str(raw_verified or '').strip().lower() in ('1', 'true', 'on', 'yes') else 0
+
+    if not is_valid_full_name(full_name):
+        abort(400, 'Enter a valid full name (2–80 letters, no digits).')
+    if not is_valid_usn(usn):
+        abort(400, 'Enter a valid alphanumeric USN (4–20 characters).')
+    if not is_valid_gmail(email):
+        abort(400, 'Enter a valid @gmail.com email address.')
+
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        customer = connection.execute('SELECT * FROM customers WHERE id=?', (customer_id,)).fetchone()
+        if not customer:
+            abort(404)
+        dept_rows = connection.execute('SELECT name FROM departments').fetchall()
+        matched_dept = next(
+            (row['name'] for row in dept_rows if row['name'].lower() == department.lower()),
+            None,
+        )
+        if not matched_dept:
+            abort(400, 'Select a valid department.')
+        try:
+            connection.execute("""
+                UPDATE customers
+                SET full_name=?, usn=?, department=?, email=?, email_verified=?
+                WHERE id=?
+            """, (full_name, usn, matched_dept, email, email_verified, customer_id))
+        except sqlite3.IntegrityError:
+            abort(400, 'That USN or Gmail address is already used by another account.')
+        audit_log(
+            connection,
+            'admin',
+            g.admin['id'],
+            g.admin['username'],
+            'customer_profile_updated',
+            'customer',
+            str(customer_id),
+            f'usn={usn} dept={matched_dept} email_verified={email_verified}',
+        )
+    flash(f"Updated profile for {customer['username']}.")
+    target_tab = (request.form.get('tab') or 'all').strip().lower()
+    if target_tab not in ACCOUNT_TABS:
+        target_tab = 'all'
+    return redirect(url_for('admin.accounts', tab=target_tab), code=303)
+
+
+@admin.post('/admin/accounts/staff/invite')
+@authorized('admin')
+def staff_invite():
+    full_name = (request.form.get('full_name') or '').strip()
+    email = (request.form.get('email') or '').strip().lower()
+    raw_username = (request.form.get('username') or '').strip().lower()
+    password = request.form.get('password', '')
+
+    if not is_valid_full_name(full_name):
+        abort(400, 'Enter a valid full name (2–80 letters, no digits).')
+    if not is_valid_gmail(email):
+        abort(400, 'Enter a valid @gmail.com email address.')
+    if not 12 <= len(password) <= 128:
+        abort(400, 'Password must be between 12 and 128 characters.')
+
+    if raw_username:
+        if not USERNAME_RE.fullmatch(raw_username):
+            abort(400, 'Username must be 3–32 characters using lowercase letters, numbers, or underscores.')
+        username = raw_username
+    else:
+        base = re.sub(r'[^a-z0-9_]+', '_', email.split('@')[0]).strip('_')[:24]
+        if len(base) < 3:
+            base = f'staff_{secrets.token_hex(2)}'
+        username = base
+
+    connection = db()
+    verify_token = None
+    mail_configured = mail_mode() != 'disabled'
+    created_at = timestamp()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if connection.execute('SELECT 1 FROM admins WHERE lower(email)=?', (email,)).fetchone():
+            abort(400, 'That Gmail address is already registered to a staff or admin account.')
+        if not raw_username and connection.execute('SELECT 1 FROM admins WHERE lower(username)=?', (username,)).fetchone():
+            for _ in range(10):
+                candidate = f'{username[:26]}_{secrets.token_hex(2)}'
+                if not connection.execute('SELECT 1 FROM admins WHERE lower(username)=?', (candidate,)).fetchone():
+                    username = candidate
+                    break
+        if connection.execute('SELECT 1 FROM admins WHERE lower(username)=?', (username,)).fetchone():
+            abort(400, 'That staff username is already in use.')
+        staff_id = connection.execute("""
+            INSERT INTO admins(username, password, role, full_name, email, email_verified, status, created_at)
+            VALUES(?, ?, 'kitchen', ?, ?, 0, 'active', ?)
+        """, (username, generate_password_hash(password), full_name, email, created_at)).lastrowid
+        if mail_configured:
+            verify_token = issue_auth_token(connection, 'admin', staff_id, 'verify_email')
+        audit_log(
+            connection,
+            'admin',
+            g.admin['id'],
+            g.admin['username'],
+            'staff_invited',
+            'admin',
+            str(staff_id),
+            f'username={username}',
+        )
+
+    if verify_token:
+        verify_url = url_for('admin.verify_staff_email', token=verify_token, _external=True)
+        send_email(
+            email,
+            'Verify your MIT BITE Staff Account',
+            (
+                f'Hello {full_name},\n\n'
+                f'An administrator created your MIT BITE kitchen staff account ({username}).\n'
+                f'Verify your recovery email using this link:\n{verify_url}\n'
+            ),
+        )
+    flash(f'Invited kitchen staff member {username}.')
+    return redirect(url_for('admin.accounts', tab='staff'), code=303)
+
+
+@admin.post('/admin/accounts/staff/<int:admin_id>/status')
+@authorized('admin')
+def staff_status(admin_id):
+    action = (request.form.get('action') or request.form.get('status') or '').strip().lower()
+    if action not in STAFF_STATUS_ACTIONS:
+        abort(400, 'Invalid staff status action.')
+    if admin_id == g.admin['id']:
+        abort(400, 'You cannot suspend your own account.')
+    new_status = STAFF_STATUS_ACTIONS[action]
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        target = connection.execute('SELECT * FROM admins WHERE id=?', (admin_id,)).fetchone()
+        if not target:
+            abort(404)
+        if target['role'] != 'kitchen':
+            abort(400, 'Only kitchen staff accounts can be modified here.')
+        if new_status == 'suspended':
+            connection.execute('UPDATE admins SET status=?, version=version+1 WHERE id=?', (new_status, admin_id))
+        else:
+            connection.execute('UPDATE admins SET status=? WHERE id=?', (new_status, admin_id))
+        audit_log(
+            connection,
+            'admin',
+            g.admin['id'],
+            g.admin['username'],
+            f'staff_status_{new_status}',
+            'admin',
+            str(admin_id),
+            f'username={target["username"]} from={target["status"]} to={new_status}',
+        )
+    flash(f"Staff account {target['username']} is now {new_status}.")
+    return redirect(url_for('admin.accounts', tab='staff'), code=303)
+
+
+def _rename_department_tx(connection, dept_id, name):
+    if not 2 <= len(name) <= 60:
+        abort(400, 'Department name must be between 2 and 60 characters.')
+    dept = connection.execute('SELECT * FROM departments WHERE id=?', (dept_id,)).fetchone()
+    if not dept:
+        abort(404)
+    try:
+        connection.execute('UPDATE departments SET name=? WHERE id=?', (name, dept_id))
+    except sqlite3.IntegrityError:
+        abort(400, 'Another department already uses that name.')
+    audit_log(
+        connection,
+        'admin',
+        g.admin['id'],
+        g.admin['username'],
+        'department_renamed',
+        'department',
+        str(dept_id),
+        f'from={dept["name"]} to={name}',
+    )
+    flash(f'Department renamed to {name}.')
+
+
+def _toggle_department_tx(connection, dept_id):
+    dept = connection.execute('SELECT * FROM departments WHERE id=?', (dept_id,)).fetchone()
+    if not dept:
+        abort(404)
+    new_active = 0 if dept['active'] else 1
+    connection.execute('UPDATE departments SET active=? WHERE id=?', (new_active, dept_id))
+    audit_log(
+        connection,
+        'admin',
+        g.admin['id'],
+        g.admin['username'],
+        'department_toggled',
+        'department',
+        str(dept_id),
+        f'active={new_active}',
+    )
+    flash(f"Department {dept['name']} {'enabled' if new_active else 'disabled'}.")
+
+
+@admin.post('/admin/accounts/departments')
+@authorized('admin')
+def manage_departments():
+    op = (request.form.get('op') or request.form.get('action') or '').strip().lower()
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if op == 'add':
+            name = (request.form.get('name') or '').strip()
+            if not 2 <= len(name) <= 60:
+                abort(400, 'Department name must be between 2 and 60 characters.')
+            try:
+                dept_id = connection.execute('INSERT INTO departments(name, active) VALUES(?, 1)', (name,)).lastrowid
+            except sqlite3.IntegrityError:
+                abort(400, 'That department already exists.')
+            audit_log(
+                connection,
+                'admin',
+                g.admin['id'],
+                g.admin['username'],
+                'department_added',
+                'department',
+                str(dept_id),
+                f'name={name}',
+            )
+            flash(f'Department {name} added.')
+        elif op == 'rename':
+            dept_id = bounded_int('dept_id', 1, 1_000_000)
+            name = (request.form.get('name') or '').strip()
+            _rename_department_tx(connection, dept_id, name)
+        elif op == 'toggle':
+            dept_id = bounded_int('dept_id', 1, 1_000_000)
+            _toggle_department_tx(connection, dept_id)
+        else:
+            abort(400, 'Invalid department operation.')
+    target_tab = (request.form.get('tab') or 'staff').strip().lower()
+    if target_tab not in ACCOUNT_TABS:
+        target_tab = 'staff'
+    return redirect(url_for('admin.accounts', tab=target_tab), code=303)
+
+
+@admin.post('/admin/accounts/departments/<int:dept_id>/rename')
+@authorized('admin')
+def rename_department(dept_id):
+    name = (request.form.get('name') or '').strip()
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        _rename_department_tx(connection, dept_id, name)
+    return redirect(url_for('admin.accounts', tab='staff'), code=303)
+
+
+@admin.post('/admin/accounts/departments/<int:dept_id>/toggle')
+@authorized('admin')
+def toggle_department(dept_id):
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        _toggle_department_tx(connection, dept_id)
+    return redirect(url_for('admin.accounts', tab='staff'), code=303)
+
+
+@admin.get('/admin/orders')
+@admin.get('/admin/orders', endpoint='orders_list')
+@authorized('admin')
+def orders():
+    q = (request.args.get('q') or '').strip()[:80]
+    raw_status = (request.args.get('status') or 'all').strip()
+    selected_status = raw_status if raw_status in ORDER_SEARCH_STATUSES else 'all'
+
+    conditions = ['o.deleted_at IS NULL']
+    params = []
+    if selected_status != 'all':
+        conditions.append('o.status = ?')
+        params.append(selected_status)
+    if q:
+        conditions.append(
+            '(instr(lower(o.guest), lower(?)) > 0 OR instr(lower(o.usn), lower(?)) > 0 OR instr(lower(o.token), lower(?)) > 0)'
+        )
+        params.extend((q, q, q))
+
+    where_sql = ' AND '.join(conditions)
+    rows = db().execute(f"""
+        SELECT o.*, COALESCE(GROUP_CONCAT(i.quantity || ' × ' || i.name, ' · '), '') AS summary
+        FROM orders o
+        LEFT JOIN order_items i ON i.order_id = o.id
+        WHERE {where_sql}
+        GROUP BY o.id
+        ORDER BY o.id DESC
+        LIMIT 200
+    """, params).fetchall()
+
+    return render_template(
+        'admin_orders.html',
+        orders=rows,
+        q=q,
+        selected_status=selected_status,
+        statuses=ORDER_SEARCH_STATUSES,
+    )
+
+
+@admin.route('/admin/orders/<int:order_id>/delete', methods=['GET', 'POST'])
+@authorized('admin')
+def delete_order(order_id):
+    connection = db()
+    if request.method == 'GET':
+        order = connection.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
+        if not order:
+            abort(404)
+        if order['deleted_at'] is not None:
+            abort(400, 'Order has already been deleted.')
+        items = connection.execute('SELECT * FROM order_items WHERE order_id=? ORDER BY name', (order_id,)).fetchall()
+        return render_template(
+            'admin_order_delete.html',
+            order=order,
+            items=items,
+            reasons=DELETE_REASONS,
+            dispositions=PAYMENT_DISPOSITIONS,
+        )
+
+    reason = (request.form.get('reason') or '').strip()
+    if not 3 <= len(reason) <= 200:
+        abort(400, 'Enter a deletion reason between 3 and 200 characters.')
+    disposition = (request.form.get('payment_disposition') or '').strip()[:120]
+
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        order = connection.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
+        if not order:
+            abort(404)
+        if order['deleted_at'] is not None:
+            abort(400, 'Order has already been deleted.')
+        if order['payment_status'] == 'paid':
+            if not disposition:
+                abort(400, 'Select a payment disposition for this paid order.')
+        else:
+            disposition = disposition or ''
+
+        deleted_at = timestamp()
+        if order['status'] not in ('Cancelled', 'Rejected', 'Collected') and not order['demo']:
+            items = connection.execute('SELECT item_id, quantity FROM order_items WHERE order_id=?', (order_id,)).fetchall()
+            for item in items:
+                inserted = connection.execute(
+                    "INSERT OR IGNORE INTO inventory(item_id,order_id,delta,reason,created) VALUES(?,?,?,'Deleted',?)",
+                    (item['item_id'], order_id, item['quantity'], deleted_at),
+                )
+                if inserted.rowcount:
+                    connection.execute('UPDATE menu SET stock=stock+? WHERE id=?', (item['quantity'], item['item_id']))
+
+        deleted_by_name = _display_name(g.admin)
+        connection.execute("""
+            UPDATE orders
+            SET deleted_at=?, deleted_by=?, deleted_by_name=?, delete_reason=?, payment_disposition=?
+            WHERE id=?
+        """, (deleted_at, g.admin['id'], deleted_by_name, reason, disposition, order_id))
+        audit_log(
+            connection,
+            'admin',
+            g.admin['id'],
+            g.admin['username'],
+            'order_soft_deleted',
+            'order',
+            str(order_id),
+            f'reason={reason}',
+        )
+
+    flash(f"Order {order['token']} removed.")
+    return redirect(url_for('admin.orders'), code=303)
+
+
+@admin.get('/admin/deleted-orders')
+@authorized('admin')
+def deleted_orders():
+    rows = db().execute(
+        'SELECT * FROM orders WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'
+    ).fetchall()
+    return render_template('admin_deleted_orders.html', orders=rows)
 
 
 @admin.get('/admin/menu')
@@ -733,7 +1834,7 @@ def _build_capacity_slots(connection, config, selected_date, clock):
         for row in connection.execute("""
             SELECT p.starts, p.closed, p.capacity AS custom_capacity, COUNT(o.id) AS used
             FROM pickup_slots p
-            LEFT JOIN orders o ON o.slot = p.starts AND o.status NOT IN ('Cancelled', 'Rejected')
+            LEFT JOIN orders o ON o.slot = p.starts AND o.deleted_at IS NULL AND o.status NOT IN ('Cancelled', 'Rejected')
             WHERE p.starts LIKE ?
             GROUP BY p.starts
         """, (f'{selected_date}%',)).fetchall()
@@ -971,7 +2072,9 @@ def reports():
     daily = connection.execute("""
         SELECT substr(created,1,10) AS day,demo,COUNT(*) AS orders,
         SUM(CASE WHEN status='Collected' THEN total ELSE 0 END) AS value
-        FROM orders GROUP BY day,demo ORDER BY day DESC LIMIT 60
+        FROM orders
+        WHERE (deleted_at IS NULL OR status='Collected')
+        GROUP BY day,demo ORDER BY day DESC LIMIT 60
     """).fetchall()
     if request.path.endswith('.csv'):
         output = io.StringIO()
@@ -982,9 +2085,17 @@ def reports():
         return Response(output.getvalue(), mimetype='text/csv',
                         headers={'Content-Disposition': 'attachment; filename=mit-bite-daily.csv'})
     hours = connection.execute("""
-        SELECT substr(created,12,2) AS hour,COUNT(*) AS count FROM orders GROUP BY hour ORDER BY count DESC,hour LIMIT 8
+        SELECT substr(created,12,2) AS hour,COUNT(*) AS count
+        FROM orders
+        WHERE (deleted_at IS NULL OR status='Collected')
+        GROUP BY hour ORDER BY count DESC,hour LIMIT 8
     """).fetchall()
-    statuses = connection.execute('SELECT status,COUNT(*) AS count FROM orders GROUP BY status ORDER BY count DESC').fetchall()
+    statuses = connection.execute("""
+        SELECT status,COUNT(*) AS count
+        FROM orders
+        WHERE (deleted_at IS NULL OR status='Collected')
+        GROUP BY status ORDER BY count DESC
+    """).fetchall()
     analytics = compute_analytics(
         connection,
         request.args.get('range', '30d'),

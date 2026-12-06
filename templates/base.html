@@ -1,4 +1,5 @@
 {% from 'icons.html' import icon %}
+{% set nav_customer = current_customer() if current_customer is defined else None %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -18,9 +19,18 @@
 <nav aria-label="Main navigation">
 <a href="{{ url_for('student.home') }}" {% if request.endpoint=='student.home' %}aria-current="page"{% endif %}>Home</a>
 <a href="{{ url_for('student.menu') }}" {% if request.endpoint=='student.menu' %}aria-current="page"{% endif %}>Menu</a>
-<a href="/my-orders" {% if request.path=='/my-orders' %}aria-current="page"{% endif %}>My orders</a>{% if not session.get("customer") %}<a href="/account/login" {% if request.path.startswith('/account/') %}aria-current="page"{% endif %}>Sign in</a>{% endif %}
+{% if nav_customer or session.get('customer') %}
+<a href="/my-orders" {% if request.path=='/my-orders' %}aria-current="page"{% endif %}>My orders</a>
+{% if nav_customer %}
+{% set app_status = nav_customer.status|default('pending') %}
+<span class="nav-status status-pill {{ 'state-approved' if app_status == 'approved' else ('state-rejected' if app_status == 'rejected' else 'state-placed') }}">{{ 'Approved' if app_status == 'approved' else ('Rejected' if app_status == 'rejected' else 'Pending approval') }}</span>
+{% endif %}
+{% else %}
+<a href="/my-orders" {% if request.path=='/my-orders' %}aria-current="page"{% endif %}>My orders</a>
+<a href="/account/login" {% if request.path.startswith('/account/') %}aria-current="page"{% endif %}>Sign in</a>
+{% endif %}
 </nav>
-<a class="cart-link" href="{{ url_for('student.checkout') }}" {% if request.endpoint=='student.checkout' %}aria-current="page"{% endif %}>{{ icon('cart',17) }} <span>My cart</span><b data-cart-count>0</b></a>
+<a class="cart-link" href="{{ url_for('student.cart') }}" {% if request.endpoint=='student.cart' or request.path=='/cart' %}aria-current="page"{% endif %}>{{ icon('cart',17) }} <span>Cart</span><b data-cart-count>0</b></a>
 </div></header>
 {% endblock %}
 <main id="content" {% block main_class %}{% endblock %}>
@@ -31,7 +41,7 @@
 <footer class="site-footer"><div class="shell footer-row">
 <div><a class="brand" href="/"><span class="brand-mark">{{ icon('brand',22) }}</span> MIT<span class="brand-accent">BITE</span></a>
 <p>Maharaja Institute of Technology Mysore</p></div>
-<div><a href="/menu">Browse menu</a><a href="/admin">Staff portal {{ icon('arrow',15) }}</a></div>
+<div><a href="/menu">Browse menu</a><a href="/cart">Your cart</a><a href="/admin">Staff portal {{ icon('arrow',15) }}</a></div>
 </div></footer>
 {% endblock %}
 {% block mobile_cart %}{% endblock %}
