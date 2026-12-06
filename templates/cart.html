@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% from 'food.html' import catalog %}
+{% block title %}Your cart • MIT BITE{% endblock %}
+{% block content %}
+{{ catalog(items) }}
+<section class="shell page-intro">
+<a class="text-link" href="/menu">← Continue browsing menu</a>
+<h1>Your cart</h1>
+<p>Review your items and quantities before choosing pickup and payment.</p>
+</section>
+<section class="shell cart-page" id="cart-page">
+<div class="panel cart-empty-card" id="cart-empty">
+<div class="cart-empty-icon">{{ icon('cart', 34) }}</div>
+<h2>Your cart is empty</h2>
+<p class="muted">Add freshly prepared dishes and drinks from the canteen menu to get started.</p>
+<a class="button primary" href="/menu">Browse menu {{ icon('arrow', 18) }}</a>
+</div>
+<div class="cart-layout" id="cart-content" hidden>
+<div class="panel form-stack">
+<div class="panel-heading">{{ icon('cart', 22) }}<h2>Items in your cart</h2></div>
+<div data-cart-lines></div>
+</div>
+<aside class="panel form-stack cart-summary-card" aria-label="Cart totals">
+<h2>Order summary</h2>
+<div class="totals">
+<span>Subtotal</span><strong data-cart-total>₹0</strong>
+<span>Pickup fee</span><strong>₹0</strong>
+<span>Total</span><strong data-cart-total>₹0</strong>
+</div>
+<p class="form-error" data-cart-invalid-notice role="alert" hidden>One or more items in your cart are sold out or exceed available stock. Update or remove those items to continue.</p>
+<a class="button primary wide" href="/checkout" data-cart-checkout>Continue to checkout {{ icon('arrow', 18) }}</a>
+<button type="button" class="button primary wide" disabled data-cart-checkout-disabled hidden>Continue to checkout {{ icon('arrow', 18) }}</button>
+<a class="button secondary wide" href="/menu">Add more items</a>
+</aside>
+</div>
+</section>
+{% endblock %}

@@ -1,0 +1,80 @@
+{% extends 'admin_base.html' %}
+{% from 'admin_parts.html' import status_badge %}
+{% block title %}Orders &amp; Delete • MIT BITE{% endblock %}
+{% block content %}
+{% set search_q = q if q is defined else (request.args.get('q') or '') %}
+{% set current_status = selected_status if selected_status is defined else (request.args.get('status') or 'all') %}
+{% set order_rows = orders if orders is defined else [] %}
+
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">ORDER ADMINISTRATION</div>
+    <h1>Orders &amp; Delete</h1>
+    <p>Search campus orders by student name, USN, or pickup token, and soft-delete invalid or cancelled orders.</p>
+  </div>
+  <a class="button secondary" href="{{ url_for('admin.deleted_orders') }}">View deleted orders</a>
+</header>
+
+<form class="panel kitchen-filters" method="get" action="{{ url_for('admin.orders_list') }}">
+  <label class="kitchen-token-field">Search orders
+    <input type="search" name="q" value="{{ search_q }}" placeholder="Search student name, USN, or token" maxlength="80">
+  </label>
+  <label>Kitchen status
+    <select name="status">
+      <option value="all" {% if current_status == 'all' %}selected{% endif %}>All statuses</option>
+      {% for st in ('Placed', 'Accepted', 'Preparing', 'Ready', 'Collected', 'Cancelled', 'Rejected') %}
+      <option value="{{ st }}" {% if current_status == st %}selected{% endif %}>{{ st }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <div class="kitchen-filter-actions">
+    <button type="submit" class="button primary">Search</button>
+    {% if search_q or current_status != 'all' %}
+    <a class="button secondary" href="{{ url_for('admin.orders_list') }}">Reset</a>
+    {% endif %}
+  </div>
+</form>
+
+<section class="panel">
+  {% if order_rows %}
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Token</th>
+          <th>Student name</th>
+          <th>USN</th>
+          <th>Pickup time</th>
+          <th>Total</th>
+          <th>Payment status</th>
+          <th>Kitchen status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for order in order_rows %}
+        {% set pay_status = (order.payment_status if order.payment_status is defined and order.payment_status else 'awaiting_payment')|lower %}
+        {% set is_reported = pay_status in ('reported_paid', 'reported', 'pending_verification', 'submitted') %}
+        {% set pay_label = 'Paid' if pay_status == 'paid' else ('Payment reported — awaiting verification' if is_reported else ('Payment failed' if pay_status == 'failed' else 'Awaiting payment')) %}
+        {% set pay_cls = 'pay-paid' if pay_status == 'paid' else ('pay-reported' if is_reported else 'pay-unpaid') %}
+        <tr>
+          <td><strong>{{ order.token }}</strong>{% if order.demo %} <small class="demo-tag">Seeded demo</small>{% endif %}</td>
+          <td>{{ order.guest }}</td>
+          <td>{{ order.usn }}</td>
+          <td>{{ order.slot_label if order.slot_label is defined else order.slot|pickup }}</td>
+          <td>{{ order.total_label if order.total_label is defined else order.total|money }}</td>
+          <td><span class="status-pill {{ pay_cls }}">{{ pay_label }}</span></td>
+          <td>{{ status_badge(order.status) }}</td>
+          <td>
+            <a class="button danger-outline button-sm" href="{{ url_for('admin.delete_order', order_id=order.id) }}">Delete order</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No orders match the current search and status filter.</p>
+  {% endif %}
+</section>
+{% endblock %}

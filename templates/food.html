@@ -1,6 +1,6 @@
 {% from 'icons.html' import icon %}
 {% macro food(item, eager=False) %}
-<article class="food-card" data-food data-name="{{ item.name }}" data-description="{{ item.description }}" data-category="{{ item.category }}" data-price="{{ item.price }}" data-dietary="{{ item.dietary }}">
+<article class="food-card{{ ' food-card-sold' if not item.available or item.stock == 0 else '' }}" data-food data-name="{{ item.name }}" data-description="{{ item.description }}" data-category="{{ item.category }}" data-price="{{ item.price }}" data-dietary="{{ item.dietary }}" data-sold="{{ 'true' if not item.available or item.stock == 0 else 'false' }}">
 <div class="food-image"><img src="{{ item_image(item.image) }}" alt="{{ item.name if item.image != 'fallback.svg' else '' }}" width="480" height="320" decoding="async"{% if not eager %} loading="lazy"{% endif %}>
 {% if not item.available or item.stock == 0 %}<span class="photo-tag sold">Sold out</span>{% elif item.sold %}<span class="photo-tag">Popular</span>{% elif item.special %}<span class="photo-tag">Today’s special</span>{% endif %}
 </div>
@@ -23,7 +23,7 @@
 </div>
 <button class="add-button" type="button" data-add="{{ item.id }}" aria-label="Add {{ item.name }} to cart"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg> <span data-add-label>Add</span></button>
 {% else %}
-<button class="add-button" type="button" disabled>Sold out</button>
+<button class="add-button" type="button" disabled aria-disabled="true">Sold out</button>
 {% endif %}
 </div></div>
 </article>
@@ -35,5 +35,5 @@
 <p id="cart-feedback" class="sr-only" role="status" aria-live="polite"></p>
 {% endmacro %}
 {% macro mobile_cart() %}
-<a class="mobile-cart button primary" href="/checkout" data-mobile-cart hidden>{{ icon('cart',19) }} <span data-cart-count>0</span> items <strong data-cart-total>₹0</strong> {{ icon('arrow',18) }}</a>
+<a class="mobile-cart button primary" href="/cart" data-mobile-cart hidden>{{ icon('cart',19) }} <span data-cart-count>0</span> items <strong data-cart-total>₹0</strong> {{ icon('arrow',18) }}</a>
 {% endmacro %}

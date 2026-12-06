@@ -14,11 +14,23 @@
     <form class="form-stack" method="post">
       <input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <label>Username<input name="username" required autocomplete="username" maxlength="64"></label>
-      <label>Password<input type="password" name="password" required autocomplete="current-password" maxlength="128"></label>
+      <div class="field-group">
+        <label for="login-password">Password</label>
+        <div class="pw-field">
+          <input id="login-password" type="password" name="password" required autocomplete="current-password" maxlength="128">
+          <button type="button" class="pw-toggle" data-pw-toggle aria-controls="login-password" aria-label="Show password" aria-pressed="false">
+            <svg class="pw-icon-show" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="pw-icon-hide" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+          </button>
+        </div>
+      </div>
       <button type="submit" class="button primary wide">Sign in {{ icon('arrow', 18) }}</button>
     </form>
-    <a class="text-link" href="{{ url_for('student.home') }}">← Student portal</a>
+    <div class="login-links">
+      <a class="text-link" href="/admin/forgot-password">Forgot password?</a>
+      <a class="text-link" href="{{ url_for('student.home') }}">← Student portal</a>
+    </div>
   </article>
 </div>
 {% endblock %}
-{% block scripts %}{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='js/admin.js') }}"></script>{% endblock %}

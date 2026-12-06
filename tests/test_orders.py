@@ -26,7 +26,7 @@ class OrderingTests(unittest.TestCase):
         with self.app.app_context(), db() as con:
             con.execute('INSERT INTO admins(username,password) VALUES(?,?)', ('kitchen-admin',generate_password_hash(self.password)))
             self.ids = {row['name']:str(row['id']) for row in con.execute('SELECT * FROM menu')}
-        self.register(self.student,'student_one')
+        self.register(self.student,'student_one', approve=True)
         self.staff.get('/admin/login')
         result = self.staff.post('/admin/login', data={'csrf':self.csrf(self.staff),'username':'kitchen-admin','password':self.password})
         self.assertEqual(result.status_code,302)
@@ -36,10 +36,25 @@ class OrderingTests(unittest.TestCase):
         with client.session_transaction() as sess:
             return sess['csrf']
 
-    def register(self, client, name):
+    def register(self, client, name, approve=True, role='student'):
         client.get('/account/register')
-        response = client.post('/account/register', data={'username':name,'password':self.password,'csrf':self.csrf(client)})
+        suffix = secrets.token_hex(3)
+        data = {
+            'role': role,
+            'full_name': f'Demo {name.replace("_", " ").title()}',
+            'department': 'CSE',
+            'email': f'{name}_{suffix}@gmail.com',
+            'password': self.password,
+            'csrf': self.csrf(client),
+        }
+        if role == 'student':
+            data['usn'] = f'4MH{suffix.upper()}01'
+        response = client.post('/account/register', data=data)
         self.assertEqual(response.status_code,302)
+        if approve:
+            with self.app.app_context(), db() as con:
+                con.execute("UPDATE customers SET status='approved', email_verified=1 WHERE lower(email)=?", (data['email'].lower(),))
+        return data
 
     def payload(self, client):
         self.assertEqual(client.get('/checkout').status_code,200)
@@ -98,6 +113,7 @@ class OrderingTests(unittest.TestCase):
 
     def test_capacity_and_restoration(self):
         other=self.app.test_client()
+        self.register(other, 'student_rush', approve=True)
         a,b=self.payload(self.student),self.payload(other)
         with self.app.app_context(), db() as con:
             con.execute('UPDATE settings SET capacity=1')
@@ -132,9 +148,9 @@ class OrderingTests(unittest.TestCase):
     def test_pages_assets_and_database_setup(self):
         from pathlib import Path
         from app import ROOT
-        for route in ['/','/menu','/checkout','/my-orders','/account/login','/account/register']:
+        for route in ['/','/menu','/cart','/checkout','/my-orders','/account/login','/account/register','/account/forgot-password']:
             self.assertEqual(self.student.get(route).status_code,200,route)
-        for route in ['/admin','/admin/menu','/admin/kitchen','/admin/capacity','/admin/reports','/admin/reports.csv','/admin/settings','/api/admin/kitchen','/api/admin/analytics']:
+        for route in ['/admin','/admin/menu','/admin/kitchen','/admin/handoff','/admin/orders','/admin/deleted-orders','/admin/accounts','/admin/capacity','/admin/reports','/admin/reports.csv','/admin/settings','/api/admin/kitchen','/api/admin/handoff','/api/admin/analytics']:
             self.assertEqual(self.staff.get(route).status_code,200,route)
         with self.app.app_context():
             before=[tuple(row) for row in db().execute('SELECT id,reference,token FROM orders ORDER BY id')]
@@ -243,10 +259,12 @@ class OrderingTests(unittest.TestCase):
         k_after = self.staff.get(f'/api/admin/kitchen?date={slot_date}&status=active').json
         self.assertTrue(any(o['id'] == order_id for w in k_after['windows'] for o in w['orders']))
 
-        # Toggle menu item sold-out & verify audit_logs captured actions without secrets
+        # Staff edits & sold-out toggle
         samosa_id = self.ids['Punjabi Samosa']
         t_res = self.staff.post(f'/admin/menu/{samosa_id}/toggle', data={'csrf': self.csrf(self.staff)})
         self.assertEqual(t_res.status_code, 303)
+        menu_html = self.student.get('/menu').text
+        self.assertIn('id="sold-out-section"', menu_html)
         with self.app.app_context():
             avail = db().execute('SELECT available FROM menu WHERE id=?', (samosa_id,)).fetchone()[0]
             self.assertEqual(avail, 0)
@@ -255,6 +273,208 @@ class OrderingTests(unittest.TestCase):
             self.assertIn('order_status_ready', audits)
             self.assertIn('menu_toggled', audits)
             self.assertIn('slot_capacity_updated', audits)
+
+    def test_v3_accounts_approval_suspension_and_roles(self):
+        # Student & faculty start pending; guest & pending cannot place orders
+        guest = self.app.test_client()
+        guest.get('/checkout')
+        g_payload = self.payload(guest)
+        self.assertEqual(self.send(guest, g_payload).status_code, 401)
+
+        # Digits in full_name rejected; faculty works without USN
+        pending_stu = self.app.test_client()
+        pending_stu.get('/account/register')
+        bad_reg = pending_stu.post('/account/register', data={
+            'role': 'student', 'full_name': 'Student 123', 'usn': '4MH24CA099',
+            'department': 'CSE', 'email': 'stu99@gmail.com', 'password': self.password,
+            'csrf': self.csrf(pending_stu),
+        })
+        self.assertEqual(bad_reg.status_code, 400)
+
+        s_data = self.register(pending_stu, 'pending_stu', approve=False, role='student')
+        fac = self.app.test_client()
+        f_data = self.register(fac, 'pending_fac', approve=False, role='faculty')
+        self.assertEqual(self.send(pending_stu, self.payload(pending_stu)).status_code, 403)
+        self.assertEqual(self.send(fac, self.payload(fac)).status_code, 403)
+
+        # Invite staff (requires Gmail); staff cannot approve accounts or access admin/accounts or delete orders
+        s_inv = self.staff.post('/admin/accounts/staff/invite', data={
+            'csrf': self.csrf(self.staff),
+            'full_name': 'Counter Staff',
+            'email': 'counterstaff@gmail.com',
+            'username': 'counterstaff',
+            'password': self.password,
+        })
+        self.assertEqual(s_inv.status_code, 303)
+        staff_client = self.app.test_client()
+        staff_client.get('/admin/login')
+        self.assertEqual(staff_client.post('/admin/login', data={
+            'csrf': self.csrf(staff_client), 'username': 'counterstaff', 'password': self.password
+        }).status_code, 302)
+        self.assertEqual(staff_client.get('/admin/accounts').status_code, 403)
+        self.assertEqual(staff_client.get('/admin/orders').status_code, 403)
+        self.assertEqual(staff_client.get('/admin/deleted-orders').status_code, 403)
+
+        # Admin approves student & faculty
+        with self.app.app_context():
+            stu_id = db().execute("SELECT id FROM customers WHERE lower(email)=?", (s_data['email'].lower(),)).fetchone()['id']
+            fac_id = db().execute("SELECT id FROM customers WHERE lower(email)=?", (f_data['email'].lower(),)).fetchone()['id']
+        self.assertEqual(self.staff.post(f'/admin/accounts/customer/{stu_id}/status', data={'csrf': self.csrf(self.staff), 'action': 'approve'}).status_code, 303)
+        self.assertEqual(self.staff.post(f'/admin/accounts/customer/{fac_id}/status', data={'csrf': self.csrf(self.staff), 'action': 'approve'}).status_code, 303)
+
+        # Faculty places order without USN
+        fac_res = self.send(fac, self.payload(fac))
+        self.assertEqual(fac_res.status_code, 200)
+
+        # Admin suspends student -> old session immediately blocked from placing orders
+        self.assertEqual(self.staff.post(f'/admin/accounts/customer/{stu_id}/status', data={'csrf': self.csrf(self.staff), 'action': 'suspend'}).status_code, 303)
+        p_stu = self.payload(pending_stu)
+        self.assertEqual(self.send(pending_stu, p_stu).status_code, 401)
+
+    def test_v3_password_recovery_and_cli_admin_reset(self):
+        stu = self.app.test_client()
+        reg = self.register(stu, 'reset_user', approve=True)
+        outbox = self.app.extensions.get('mail_outbox', [])
+        self.assertTrue(any('verify-email' in m['body'] for m in outbox))
+        verify_body = [m['body'] for m in outbox if reg['email'] in m['to']][0]
+        verify_path = '/account/verify-email/' + verify_body.split('/account/verify-email/')[-1].split()[0]
+        self.assertEqual(stu.get(verify_path).status_code, 302)
+
+        # Forgot password sends single-use token; used once, expires/invalidates old session
+        outbox.clear()
+        stu.get('/account/forgot-password')
+        self.assertEqual(stu.post('/account/forgot-password', data={'csrf': self.csrf(stu), 'email': reg['email']}).status_code, 200)
+        reset_body = [m['body'] for m in outbox if reg['email'] in m['to']][0]
+        reset_path = '/account/reset-password/' + reset_body.split('/account/reset-password/')[-1].split()[0]
+        new_pw = 'BrandNewPassword987!'
+        stu.get(reset_path)
+        self.assertEqual(stu.post(reset_path, data={'csrf': self.csrf(stu), 'password': new_pw}).status_code, 302)
+        # Reusing same reset token fails
+        stu.get(reset_path)
+        self.assertEqual(stu.post(reset_path, data={'csrf': self.csrf(stu), 'password': new_pw}).status_code, 400)
+
+        # Admin without verified email sees CLI instructions & CLI reset-admin-password invalidates old admin session
+        anon = self.app.test_client()
+        anon.get('/admin/forgot-password')
+        fg = anon.post('/admin/forgot-password', data={'csrf': self.csrf(anon), 'identifier': 'kitchen-admin'})
+        self.assertIn('reset-admin-password', fg.text)
+        cli_res = self.app.test_cli_runner().invoke(args=['reset-admin-password', 'kitchen-admin', '--password', 'AdminResetPass123!'])
+        self.assertEqual(cli_res.exit_code, 0)
+        # Old staff session immediately invalidated
+        self.assertEqual(self.staff.get('/admin/accounts').status_code, 302)
+
+    def test_v3_payment_handoff_online_webhook_and_soft_delete(self):
+        import hashlib, hmac, json as jsonlib
+        # Instant pickup check & payment claim -> verify -> handoff
+        res = self.send(self.student, self.payload(self.student) | {'payment_method': 'cash'})
+        self.assertEqual(res.status_code, 200)
+        ref = res.json['url'].split('/order/')[-1]
+
+        # Student reports payment ("I've paid") -> reported_paid (NOT paid!)
+        self.assertEqual(self.student.post(f'/order/{ref}/report-payment', data={'csrf': self.csrf(self.student), 'payment_note': 'UPI-9988'}).status_code, 303)
+        self.assertEqual(self.student.get(f'/api/order/{ref}').json['payment_status'], 'reported_paid')
+
+        with self.app.app_context():
+            order_id = db().execute('SELECT id FROM orders WHERE reference=?', (ref,)).fetchone()['id']
+
+        # Staff cannot mark Collected before Ready & Paid
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/handoff', data={'csrf': self.csrf(self.staff)}).status_code, 400)
+        self.staff.post(f'/admin/orders/{order_id}/status', data={'csrf': self.csrf(self.staff), 'status': 'Preparing'})
+        self.staff.post(f'/admin/orders/{order_id}/status', data={'csrf': self.csrf(self.staff), 'status': 'Ready'})
+        # Still unpaid -> cannot mark Collected!
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/status', data={'csrf': self.csrf(self.staff), 'status': 'Collected'}).status_code, 400)
+
+        # Claim, verify payment, confirm handoff
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/claim', data={'csrf': self.csrf(self.staff)}).status_code, 303)
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/verify-payment', data={'csrf': self.csrf(self.staff)}).status_code, 303)
+        # Duplicate payment confirmation rejected
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/verify-payment', data={'csrf': self.csrf(self.staff)}).status_code, 400)
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/handoff', data={'csrf': self.csrf(self.staff)}).status_code, 303)
+        # Double collection rejected
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/handoff', data={'csrf': self.csrf(self.staff)}).status_code, 400)
+
+        # Online payment webhook signature verification & idempotency
+        with patch.dict(os.environ, {'MIT_BITE_PAYMENT_KEY_ID': 'rzp_test_1', 'MIT_BITE_PAYMENT_KEY_SECRET': 'supersecretkey123'}):
+            self.student.get('/checkout')
+            r2 = self.send(self.student, self.payload(self.student) | {'payment_method': 'online'})
+            self.assertEqual(r2.status_code, 200)
+            ref2 = r2.json['url'].split('/order/')[-1]
+            with self.app.app_context():
+                o2 = db().execute('SELECT * FROM orders WHERE reference=?', (ref2,)).fetchone()
+            body_dict = {'event_id': 'evt_1001', 'order_reference': ref2, 'amount': o2['total'], 'currency': 'INR', 'status': 'paid'}
+            raw_body = jsonlib.dumps(body_dict).encode()
+            sig = hmac.new(b'supersecretkey123', raw_body, hashlib.sha256).hexdigest()
+            self.assertEqual(self.app.test_client().post('/api/payments/webhook', data=raw_body, content_type='application/json', headers={'X-Provider-Signature': 'bad'}).status_code, 401)
+            self.assertEqual(self.app.test_client().post('/api/payments/webhook', data=raw_body, content_type='application/json', headers={'X-Provider-Signature': sig}).status_code, 200)
+            # Duplicate webhook is idempotent
+            self.assertEqual(self.app.test_client().post('/api/payments/webhook', data=raw_body, content_type='application/json', headers={'X-Provider-Signature': sig}).status_code, 200)
+            self.assertEqual(self.student.get(f'/api/order/{ref2}').json['payment_status'], 'paid')
+
+        # Admin Soft Delete of unpaid/fake order vs paid order
+        r3 = self.send(self.student, self.payload(self.student))
+        ref3 = r3.json['url'].split('/order/')[-1]
+        with self.app.app_context():
+            o3 = db().execute('SELECT * FROM orders WHERE reference=?', (ref3,)).fetchone()
+            dosa_stock_before = db().execute('SELECT stock FROM menu WHERE id=?', (self.ids['Masala Dosa'],)).fetchone()[0]
+        # Student cannot delete
+        self.assertEqual(self.student.post(f"/admin/orders/{o3['id']}/delete", data={'csrf': self.csrf(self.student), 'reason': 'fake'}).status_code, 403)
+        # Paid order o2 requires payment_disposition
+        self.assertEqual(self.staff.post(f"/admin/orders/{o2['id']}/delete", data={'csrf': self.csrf(self.staff), 'reason': 'Duplicate online'}).status_code, 400)
+        self.assertEqual(self.staff.post(f"/admin/orders/{o2['id']}/delete", data={'csrf': self.csrf(self.staff), 'reason': 'Duplicate online', 'payment_disposition': 'Online refund initiated'}).status_code, 303)
+        # Unpaid active order o3 soft deleted -> stock restored ONCE, removed from kitchen, 410 on student ticket
+        self.assertEqual(self.staff.post(f"/admin/orders/{o3['id']}/delete", data={'csrf': self.csrf(self.staff), 'reason': 'Fake test order'}).status_code, 303)
+        self.assertEqual(self.staff.post(f"/admin/orders/{o3['id']}/delete", data={'csrf': self.csrf(self.staff), 'reason': 'Repeat'}).status_code, 400)
+        with self.app.app_context():
+            dosa_stock_after = db().execute('SELECT stock FROM menu WHERE id=?', (self.ids['Masala Dosa'],)).fetchone()[0]
+            self.assertEqual(dosa_stock_after, dosa_stock_before + 2)
+        # Deleting a Collected order preserves sale and does NOT restore stock
+        self.assertEqual(self.staff.post(f'/admin/orders/{order_id}/delete', data={'csrf': self.csrf(self.staff), 'reason': 'Audit cleanup', 'payment_disposition': 'Retained — completed sale'}).status_code, 303)
+        with self.app.app_context():
+            self.assertEqual(db().execute('SELECT stock FROM menu WHERE id=?', (self.ids['Masala Dosa'],)).fetchone()[0], dosa_stock_after)
+        removed_resp = self.student.get(f'/order/{ref3}')
+        self.assertEqual(removed_resp.status_code, 410)
+        self.assertIn('Order removed by canteen admin.', removed_resp.text)
+        self.assertIn(o3['token'], self.staff.get('/admin/deleted-orders').text)
+        self.assertNotIn(o3['token'], self.staff.get('/admin/kitchen').text)
+
+    def test_v3_migration_on_temporary_copy_of_existing_db(self):
+        import shutil, sqlite3
+        from pathlib import Path
+        from app import ROOT, create_app
+        live_copy_src = ROOT / 'instance' / 'canteen.sqlite3'
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as copy_dir:
+            copy_db = Path(copy_dir) / 'canteen.sqlite3'
+            if live_copy_src.exists():
+                shutil.copy2(live_copy_src, copy_db)
+            else:
+                # Simulate v2 schema with pre-existing customer & order
+                c = sqlite3.connect(copy_db)
+                c.executescript("""
+                    CREATE TABLE admins (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin', version INTEGER NOT NULL DEFAULT 1);
+                    CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+                    CREATE TABLE menu (id INTEGER PRIMARY KEY, category_id INTEGER NOT NULL, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL, price INTEGER NOT NULL, stock INTEGER NOT NULL, low_stock INTEGER NOT NULL DEFAULT 5, prep INTEGER NOT NULL DEFAULT 10, dietary TEXT NOT NULL DEFAULT 'Vegetarian', image TEXT NOT NULL DEFAULT 'fallback.svg', available INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0, special INTEGER NOT NULL DEFAULT 0, portion TEXT NOT NULL DEFAULT '1 serving', serving_start TEXT NOT NULL DEFAULT '08:00', serving_end TEXT NOT NULL DEFAULT '17:00');
+                    CREATE TABLE settings (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'MIT BITE', opens TEXT NOT NULL DEFAULT '08:00', closes TEXT NOT NULL DEFAULT '17:00', duration INTEGER NOT NULL DEFAULT 15, capacity INTEGER NOT NULL DEFAULT 8, prep INTEGER NOT NULL DEFAULT 10, paused INTEGER NOT NULL DEFAULT 0);
+                    INSERT INTO settings(id) VALUES(1);
+                    CREATE TABLE pickup_slots (starts TEXT PRIMARY KEY, closed INTEGER NOT NULL DEFAULT 0, capacity INTEGER);
+                    CREATE TABLE customers (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL);
+                    INSERT INTO customers(username, password) VALUES('legacy_student', 'pbkdf2:sha256:600000$x$y');
+                    CREATE TABLE orders (id INTEGER PRIMARY KEY, token TEXT UNIQUE, reference TEXT NOT NULL UNIQUE, request_key TEXT NOT NULL UNIQUE, guest TEXT NOT NULL, usn TEXT NOT NULL, notes TEXT NOT NULL, slot TEXT NOT NULL, created TEXT NOT NULL, total INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'Placed', demo INTEGER NOT NULL DEFAULT 0);
+                    INSERT INTO orders(id, token, reference, request_key, guest, usn, notes, slot, created, total, status, demo) VALUES(1, 'MIT-0001', 'legacy-ref-1', 'legacy-key-1', 'Legacy User', 'LEG001', '', '2026-12-06T12:00+05:30', '2026-12-06T11:00:00+05:30', 6500, 'Placed', 0);
+                    CREATE TABLE order_items (order_id INTEGER, item_id INTEGER, name TEXT NOT NULL, price INTEGER NOT NULL, quantity INTEGER NOT NULL, PRIMARY KEY(order_id, item_id));
+                    INSERT INTO order_items VALUES(1, 1, 'Masala Dosa', 6500, 1);
+                    CREATE TABLE order_owners (order_id INTEGER PRIMARY KEY, customer_id INTEGER, guest_key TEXT);
+                    INSERT INTO order_owners VALUES(1, 1, NULL);
+                """)
+                c.close()
+            with patch.dict(os.environ, {'MIT_BITE_INSTANCE': copy_dir, 'MIT_BITE_SECRET': secrets.token_hex(32)}):
+                migrated = create_app({'TESTING': True})
+                with migrated.app_context():
+                    self.assertEqual(db().execute("SELECT status FROM customers LIMIT 1").fetchone()['status'], 'approved')
+                    depts = db().execute("SELECT COUNT(*) FROM departments").fetchone()[0]
+                    self.assertGreaterEqual(depts, 7)
+                    o = db().execute("SELECT token, total FROM orders ORDER BY id LIMIT 1").fetchone()
+                    self.assertIsNotNone(o['token'])
+                    self.assertGreater(o['total'], 0)
 
     def test_legacy_schema_migration_and_rate_limit(self):
         import sqlite3

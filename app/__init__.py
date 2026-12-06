@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -30,7 +31,69 @@ LABELS = {
     'Cancelled': 'Cancelled',
     'Rejected': 'Rejected',
 }
+PAYMENT_LABELS = {
+    'awaiting_payment': 'Awaiting payment',
+    'pending_provider': 'Awaiting online checkout',
+    'pending_verification': 'Payment reported — awaiting verification',
+    'reported_paid': 'Payment reported — awaiting verification',
+    'claimed_paid': 'Payment reported — awaiting verification',
+    'paid': 'Paid',
+    'failed': 'Payment failed',
+    'refund_pending': 'Refund pending',
+    'refund_recorded': 'Refund recorded',
+    'refunded': 'Refunded',
+    'voided': 'Voided',
+    'cash': 'Cash at Pickup',
+    'upi': 'UPI',
+    'upi_qr': 'UPI QR',
+    'online': 'Pay Online',
+    'card': 'Card',
+    'razorpay': 'Razorpay',
+    'cashfree': 'Cashfree',
+}
+FULFILMENT_LABELS = {
+    'schedule': 'Scheduled Pickup',
+    'scheduled': 'Scheduled Pickup',
+    'now': 'Order Now (ASAP)',
+    'asap': 'Order Now (ASAP)',
+    'instant': 'Instant Pickup',
+    'dine_in': 'Dine In',
+    'takeaway': 'Takeaway',
+}
+DEFAULT_DEPARTMENTS = (
+    'CSE',
+    'CSE\u2013AI',
+    'CSBS',
+    'Computer Engineering',
+    'Mechanical Engineering',
+    'Electrical Engineering',
+    'Electronics and Communication Engineering',
+)
 _AUDIT_LOGGER = logging.getLogger('mit_bite.audit')
+
+
+def is_valid_full_name(value):
+    """Validate a full name (2–80 chars, letters/spaces/.'-, no digits)."""
+    if not isinstance(value, str):
+        return False
+    value = value.strip()
+    if not 2 <= len(value) <= 80 or any(ch.isdigit() for ch in value):
+        return False
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z .'\-]{1,79}", value))
+
+
+def is_valid_usn(value):
+    """Validate an alphanumeric USN of 4–20 characters."""
+    if not isinstance(value, str):
+        return False
+    return bool(re.fullmatch(r'[A-Za-z0-9]{4,20}', value.strip()))
+
+
+def is_valid_gmail(value):
+    """Validate a @gmail.com email address."""
+    if not isinstance(value, str):
+        return False
+    return bool(re.fullmatch(r'[A-Za-z0-9._%+\-]{1,64}@gmail\.com', value.strip().lower()))
 
 
 def now():
@@ -53,6 +116,14 @@ def db():
     return g.db
 
 
+def _add_missing_columns(connection, table_name, column_defs):
+    """Add any missing columns to an existing SQLite table."""
+    existing = {row[1] for row in connection.execute(f'PRAGMA table_info({table_name})').fetchall()}
+    for col_name, col_ddl in column_defs:
+        if col_name not in existing:
+            connection.execute(f'ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}')
+
+
 def apply_migrations(connection):
     """Apply additive schema migrations for existing SQLite databases."""
     tables = {
@@ -60,20 +131,72 @@ def apply_migrations(connection):
         for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     }
     if 'menu' in tables:
-        menu_cols = {row[1] for row in connection.execute('PRAGMA table_info(menu)').fetchall()}
-        if 'portion' not in menu_cols:
-            connection.execute("ALTER TABLE menu ADD COLUMN portion TEXT NOT NULL DEFAULT '1 serving'")
-        if 'serving_start' not in menu_cols:
-            connection.execute("ALTER TABLE menu ADD COLUMN serving_start TEXT NOT NULL DEFAULT '08:00'")
-        if 'serving_end' not in menu_cols:
-            connection.execute("ALTER TABLE menu ADD COLUMN serving_end TEXT NOT NULL DEFAULT '17:00'")
+        _add_missing_columns(connection, 'menu', (
+            ('low_stock', 'INTEGER NOT NULL DEFAULT 5 CHECK(low_stock >= 0)'),
+            ('prep', 'INTEGER NOT NULL DEFAULT 10'),
+            ('dietary', "TEXT NOT NULL DEFAULT 'Vegetarian'"),
+            ('image', "TEXT NOT NULL DEFAULT 'fallback.svg'"),
+            ('available', 'INTEGER NOT NULL DEFAULT 1'),
+            ('archived', 'INTEGER NOT NULL DEFAULT 0'),
+            ('special', 'INTEGER NOT NULL DEFAULT 0'),
+            ('portion', "TEXT NOT NULL DEFAULT '1 serving'"),
+            ('serving_start', "TEXT NOT NULL DEFAULT '08:00'"),
+            ('serving_end', "TEXT NOT NULL DEFAULT '17:00'"),
+        ))
     if 'pickup_slots' in tables:
-        slot_cols = {row[1] for row in connection.execute('PRAGMA table_info(pickup_slots)').fetchall()}
-        if 'capacity' not in slot_cols:
+        _add_missing_columns(connection, 'pickup_slots', (
+            ('capacity', 'INTEGER CHECK(capacity IS NULL OR capacity >= 0)'),
+        ))
+    if 'customers' in tables:
+        _add_missing_columns(connection, 'customers', (
+            ('role', "TEXT NOT NULL DEFAULT 'student' CHECK(role IN ('student','faculty'))"),
+            ('full_name', "TEXT NOT NULL DEFAULT ''"),
+            ('usn', "TEXT NOT NULL DEFAULT ''"),
+            ('department', "TEXT NOT NULL DEFAULT ''"),
+            ('email', "TEXT NOT NULL DEFAULT ''"),
+            ('email_verified', 'INTEGER NOT NULL DEFAULT 0'),
+            ('status', "TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('pending','approved','rejected','suspended'))"),
+            ('session_version', 'INTEGER NOT NULL DEFAULT 1'),
+            ('created_at', "TEXT NOT NULL DEFAULT ''"),
+        ))
+    if 'admins' in tables:
+        _add_missing_columns(connection, 'admins', (
+            ('role', "TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','kitchen'))"),
+            ('version', 'INTEGER NOT NULL DEFAULT 1'),
+            ('full_name', "TEXT NOT NULL DEFAULT ''"),
+            ('email', "TEXT NOT NULL DEFAULT ''"),
+            ('email_verified', 'INTEGER NOT NULL DEFAULT 0'),
+            ('status', "TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended'))"),
+            ('created_at', "TEXT NOT NULL DEFAULT ''"),
+        ))
+    if 'orders' in tables:
+        _add_missing_columns(connection, 'orders', (
+            ('fulfilment_mode', "TEXT NOT NULL DEFAULT 'schedule'"),
+            ('payment_method', "TEXT NOT NULL DEFAULT 'cash'"),
+            ('payment_status', "TEXT NOT NULL DEFAULT 'awaiting_payment'"),
+            ('payment_note', "TEXT NOT NULL DEFAULT ''"),
+            ('payment_provider_ref', "TEXT NOT NULL DEFAULT ''"),
+            ('payment_verified_by', 'INTEGER'),
+            ('payment_verified_name', "TEXT NOT NULL DEFAULT ''"),
+            ('payment_verified_at', "TEXT NOT NULL DEFAULT ''"),
+            ('assigned_staff_id', 'INTEGER'),
+            ('assigned_staff_name', "TEXT NOT NULL DEFAULT ''"),
+            ('assigned_at', "TEXT NOT NULL DEFAULT ''"),
+            ('collected_by', 'INTEGER'),
+            ('collected_at', "TEXT NOT NULL DEFAULT ''"),
+            ('deleted_at', 'TEXT'),
+            ('deleted_by', 'INTEGER'),
+            ('deleted_by_name', "TEXT NOT NULL DEFAULT ''"),
+            ('delete_reason', "TEXT NOT NULL DEFAULT ''"),
+            ('payment_disposition', "TEXT NOT NULL DEFAULT ''"),
+        ))
+    connection.executescript((ROOT / 'app/schema.sql').read_text(encoding='utf-8'))
+    with connection:
+        for sort_order, department_name in enumerate(DEFAULT_DEPARTMENTS, start=1):
             connection.execute(
-                'ALTER TABLE pickup_slots ADD COLUMN capacity INTEGER CHECK(capacity IS NULL OR capacity >= 0)'
+                'INSERT OR IGNORE INTO departments(name, active, sort_order) VALUES(?, 1, ?)',
+                (department_name, sort_order),
             )
-    connection.executescript((ROOT / 'app/schema.sql').read_text())
 
 
 def audit_log(connection, actor_type, actor_id, actor_label, action, target_type, target_id, details=''):
@@ -131,6 +254,27 @@ def settings():
     return db().execute('SELECT * FROM settings WHERE id=1').fetchone()
 
 
+def active_departments():
+    """Return active academic departments ordered for selection."""
+    return db().execute('SELECT * FROM departments WHERE active=1 ORDER BY sort_order, name').fetchall()
+
+
+def current_customer():
+    """Return the active logged-in customer dict if valid and not suspended, else clear session keys."""
+    customer_id = session.get('customer')
+    if not customer_id:
+        return None
+    row = db().execute('SELECT * FROM customers WHERE id=?', (customer_id,)).fetchone()
+    if not row or row['status'] == 'suspended' or row['session_version'] != session.get('customer_version', 1):
+        for key in ('customer', 'username', 'customer_version', 'customer_role', 'customer_status'):
+            session.pop(key, None)
+        return None
+    data = dict(row)
+    data.setdefault('approval_status', data.get('status', 'pending'))
+    data.setdefault('rejection_reason', '')
+    return data
+
+
 def csrf_token():
     if 'csrf' not in session:
         session['csrf'] = secrets.token_urlsafe(32)
@@ -170,6 +314,8 @@ def create_app(config=None):
     @app.before_request
     def protect_post():
         if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            if request.path == '/api/payments/webhook':
+                return
             supplied = request.headers.get('X-CSRF-Token') or request.form.get('csrf', '')
             expected = session.get('csrf', '')
             if not expected or not secrets.compare_digest(supplied.encode(), expected.encode()):
@@ -202,7 +348,17 @@ def create_app(config=None):
             return jsonify(error=error.description), error.code
         return render_template('error.html', error=error), error.code
 
-    app.jinja_env.globals.update(csrf_token=csrf_token, labels=LABELS, transitions=TRANSITIONS)
+    app.jinja_env.globals.update(
+        csrf_token=csrf_token,
+        labels=LABELS,
+        transitions=TRANSITIONS,
+        PAYMENT_LABELS=PAYMENT_LABELS,
+        FULFILMENT_LABELS=FULFILMENT_LABELS,
+        payment_labels=PAYMENT_LABELS,
+        fulfilment_labels=FULFILMENT_LABELS,
+        current_customer=current_customer,
+        active_departments=active_departments,
+    )
     app.jinja_env.filters['money'] = lambda value: f'₹{value // 100:,}' + (f'.{value % 100:02d}' if value % 100 else '')
     app.jinja_env.filters['pickup'] = lambda value: datetime.fromisoformat(value).strftime('%d %b · %I:%M %p')
 
@@ -216,24 +372,61 @@ def create_app(config=None):
     @app.cli.command('create-admin')
     @click.argument('username')
     @click.option('--role', type=click.Choice(['admin', 'kitchen']), default='admin')
+    @click.option('--email', default='', help='Optional email address.')
+    @click.option('--full-name', default='Canteen Admin', help='Full name for the admin or kitchen account.')
+    @click.option('--verified', is_flag=True, default=False, help='Mark email as verified.')
     @click.password_option()
-    def create_admin(username, role, password):
+    def create_admin(username, role, email, full_name, verified, password):
         username = username.strip().lower()
+        email = email.strip().lower()
+        full_name = full_name.strip() or 'Canteen Admin'
         if not username or len(username) > 64 or not 12 <= len(password) <= 128:
             raise click.ClickException('Use a username of 1–64 characters and password of 12–128 characters.')
+        if not is_valid_full_name(full_name):
+            raise click.ClickException('Use a valid full name (2–80 letters, no digits).')
+        if email and not re.fullmatch(r'[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}', email):
+            raise click.ClickException('Provide a valid email address.')
+        email_verified = 1 if (email or verified) else 0
+        created_at = timestamp()
         try:
             with db():
-                db().execute('INSERT INTO admins(username,password,role) VALUES(?,?,?)',
-                             (username, generate_password_hash(password), role))
+                db().execute(
+                    """
+                    INSERT INTO admins(username, password, role, full_name, email, email_verified, status, created_at)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    """,
+                    (username, generate_password_hash(password), role, full_name, email, email_verified, 'active', created_at),
+                )
         except sqlite3.IntegrityError as error:
-            raise click.ClickException('That username already exists.') from error
+            raise click.ClickException('That username or email already exists.') from error
         click.echo(f'Created {role} account {username}.')
+
+    @app.cli.command('reset-admin-password')
+    @click.argument('username')
+    @click.password_option()
+    def reset_admin_password(username, password):
+        username = username.strip().lower()
+        if not 12 <= len(password) <= 128:
+            raise click.ClickException('Use a password of 12–128 characters.')
+        connection = db()
+        row = connection.execute("SELECT * FROM admins WHERE username=? AND role='admin'", (username,)).fetchone()
+        if not row:
+            raise click.ClickException('Admin account not found.')
+        with connection:
+            connection.execute(
+                'UPDATE admins SET password=?, version=version+1 WHERE id=?',
+                (generate_password_hash(password), row['id']),
+            )
+            audit_log(connection, 'cli', None, 'vm-operator', 'admin_password_reset_cli', 'admin', str(row['id']))
+        click.echo(f'Reset password for admin {username}.')
 
     from .student import student, seed_demo
     from .admin import admin
     from .accounts import accounts
+    from .payments import payments
     app.register_blueprint(accounts)
     app.register_blueprint(student)
     app.register_blueprint(admin)
+    app.register_blueprint(payments)
     app.cli.add_command(seed_demo)
     return app

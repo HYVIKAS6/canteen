@@ -3,6 +3,14 @@
 {% block title %}Menu • MIT BITE{% endblock %}
 {% block content %}
 {{ catalog(items) }}
+{% set ns = namespace(available=[], sold_out=[]) %}
+{% for item in items %}
+  {% if item.available and item.stock > 0 %}
+    {% set ns.available = ns.available + [item] %}
+  {% else %}
+    {% set ns.sold_out = ns.sold_out + [item] %}
+  {% endif %}
+{% endfor %}
 <section class="shell page-intro"><div class="eyebrow">CAMPUS CANTEEN</div><h1>Canteen menu</h1><p>Browse campus favourites and order for pickup.</p></section>
 <div class="shell menu-layout">
 <section aria-label="Browse food">
@@ -17,12 +25,22 @@
 <div class="filter-row"><label><span class="sr-only">Food category</span><select id="food-category"><option value="">All categories</option>{% for category in categories %}<option {% if selected_cat==category.name %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></label>
 <label class="check"><input id="food-veg" type="checkbox"> Vegetarian only</label><span class="result-count" id="food-count" aria-live="polite"></span></div>
 </div>
-<div class="food-grid" id="menu-grid">{% for item in items %}{{ food(item, eager=(loop.index <= 1)) }}{% endfor %}</div>
+<div class="food-grid" id="menu-grid">{% for item in ns.available %}{{ food(item, eager=(loop.index <= 1)) }}{% endfor %}</div>
 <p class="empty" id="no-food" hidden>No items match. Try changing your search or filters.</p>
+<section class="sold-out-section" id="sold-out-section" aria-labelledby="sold-out-heading" {% if not ns.sold_out %}hidden{% endif %}>
+<div class="sold-out-head">
+<div>
+<h2 id="sold-out-heading">Sold out</h2>
+<p class="muted">Currently out of stock or paused by the canteen.</p>
+</div>
+<span class="status-pill state-cancelled" id="sold-out-count">{{ ns.sold_out|length }} {{ 'item' if ns.sold_out|length == 1 else 'items' }}</span>
+</div>
+<div class="food-grid" id="sold-out-grid">{% for item in ns.sold_out %}{{ food(item) }}{% endfor %}</div>
+</section>
 </section>
 <aside class="panel cart-panel" aria-label="Cart summary"><div class="panel-heading">{{ icon('cart',22) }}<h2>Your cart</h2></div><div data-cart-lines></div>
 <div class="totals"><span>Subtotal</span><strong data-cart-total>₹0</strong><span>Pickup fee</span><strong>₹0</strong><span>Total</span><strong data-cart-total>₹0</strong></div>
-<a class="button primary wide" href="/checkout">Go to checkout {{ icon('arrow',18) }}</a></aside>
+<a class="button primary wide" href="/cart">Review cart {{ icon('arrow',18) }}</a></aside>
 </div>
 {% endblock %}
 {% block mobile_cart %}{{ mobile_cart() }}{% endblock %}

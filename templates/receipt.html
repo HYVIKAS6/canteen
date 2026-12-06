@@ -1,22 +1,60 @@
 {% extends 'base.html' %}
 {% block title %}Pickup token • MIT BITE{% endblock %}
 {% block content %}
-<section class="shell ticket-wrap" data-receipt-key="{{ order.request_key }}">
+{% set p_labels = payment_labels if payment_labels is defined else {} %}
+{% set p_fallback = {'awaiting_payment': 'Awaiting Payment', 'pending_provider': 'Pending Online Payment', 'reported_paid': 'Payment Reported', 'pending_verification': 'Pending Verification', 'paid': 'Paid', 'failed': 'Payment Failed', 'refund_pending': 'Refund Pending', 'refunded': 'Refunded'} %}
+{% set pay_status = order.payment_status if order.payment_status is defined and order.payment_status else 'awaiting_payment' %}
+{% set pay_label = p_labels.get(pay_status) or p_fallback.get(pay_status, pay_status|replace('_', ' ')|title) %}
+{% set pay_method = order.payment_method if order.payment_method is defined and order.payment_method else 'cash' %}
+{% set fulfilment = order.fulfilment_mode if order.fulfilment_mode is defined and order.fulfilment_mode else 'schedule' %}
+{% set online_on = online_enabled if online_enabled is defined else false %}
+{% set demo_claim = demo_payment_claim if demo_payment_claim is defined else true %}
+{% set stages_list = stages if stages is defined else ('Placed', 'Preparing', 'Ready', 'Collected') %}
+{% set terminal_list = terminal if terminal is defined else ('Cancelled', 'Rejected') %}
+<section class="shell ticket-wrap" data-receipt-key="{{ order.request_key }}" data-track="{{ url_for('student.status',reference=order.reference) }}">
 <article class="ticket">
 <div class="ticket-head">
 <span class="eyebrow">MIT BITE · PICKUP PASS</span>
 {{ icon('ticket',34) }}
 <h1>{{ order.token }}</h1>
 <p>Show this token at the canteen counter.</p>
-<span class="ticket-pay-badge">Pay at Canteen</span>
+<span class="ticket-pay-badge" data-payment-status>{{ pay_label }}</span>
 </div>
 <div class="ticket-body">
 <dl class="ticket-details">
-<div><dt>Pickup time (IST)</dt><dd>{{ order.slot|pickup }}</dd></div>
-<div><dt>Order status</dt><dd><span class="status-pill state-{{ order.status|lower }}">{{ labels.get(order.status,order.status) }}</span></dd></div>
+<div><dt>Kitchen status</dt><dd><span class="status-pill state-{{ order.status|lower }}" id="track-status" data-order-status aria-live="polite">{{ labels.get(order.status,order.status) }}</span></dd></div>
+<div><dt>Payment status</dt><dd><span class="status-pill state-pay-{{ pay_status|replace('_', '-') }}" data-payment-status aria-live="polite">{{ pay_label }}</span></dd></div>
+<div><dt>Pickup method</dt><dd>{{ 'Instant Pickup' if fulfilment == 'instant' else 'Scheduled Pickup' }}</dd></div>
+<div><dt>{{ 'Estimated pickup (IST)' if fulfilment == 'instant' else 'Pickup time (IST)' }}</dt><dd>{{ order.slot|pickup if order.slot else 'At earliest readiness' }}</dd></div>
+<div><dt>Payment method</dt><dd>{{ 'Pay Online' if pay_method == 'online' else 'Cash at Pickup' }}</dd></div>
 <div><dt>Order reference</dt><dd>#{{ order.id }}</dd></div>
-<div><dt>Payment</dt><dd>Pay at Canteen</dd></div>
+{% if order.assigned_staff_name is defined and order.assigned_staff_name %}
+<div><dt>Assigned staff</dt><dd>{{ order.assigned_staff_name }}</dd></div>
+{% endif %}
 </dl>
+
+<div class="track-refresh-bar">
+<span id="track-refreshed" class="muted">Live updates active</span>
+<button type="button" class="button secondary btn-sm" id="track-refresh-btn">{{ icon('refresh',16) }} Refresh</button>
+</div>
+<p id="poll-error" class="form-error" role="status" hidden>Couldn’t refresh right now. Retrying shortly.</p>
+
+<h2 class="ticket-subhead">Order progress</h2>
+<ol class="timeline">
+{% set completed=history|map(attribute='status')|list %}
+{% for stage in stages_list+terminal_list %}
+{% set is_done = stage in completed %}
+{% set is_current = stage == order.status %}
+{% if stage != 'Accepted' or is_done %}
+<li data-stage="{{ stage }}" class="{{ 'done' if is_done else '' }}{{ ' current' if is_current else '' }}{{ ' terminal' if stage in terminal_list else '' }}" {% if stage in terminal_list and not is_done %}hidden{% endif %}>
+<span class="timeline-label">{{ labels.get(stage,stage) }}</span>
+<time>{% for entry in history if entry.status==stage %}{{ entry.created|pickup }}{% endfor %}</time>
+</li>
+{% endif %}
+{% endfor %}
+</ol>
+
+<h2 class="ticket-subhead">Items ordered</h2>
 <ul class="receipt-list">
 {% for item in items %}
 <li>
@@ -26,6 +64,26 @@
 {% endfor %}
 </ul>
 <div class="receipt-total"><span>Total</span><strong>{{ order.total|money }}</strong></div>
+
+{% if pay_status in ('awaiting_payment', 'pending_provider') and order.status not in ('Cancelled', 'Rejected') %}
+<section class="payment-action-box" data-payment-actions aria-label="Payment actions">
+<h3>Complete payment</h3>
+{% if online_on and pay_method == 'online' %}
+<p class="muted">Complete your online payment through the sandbox checkout.</p>
+<button type="button" class="button primary" data-online-pay="/api/payments/create/{{ order.reference }}">Pay online now {{ icon('arrow', 17) }}</button>
+{% endif %}
+{% if demo_claim %}
+<form class="claim-pay-form" method="post" action="/order/{{ order.reference }}/report-payment">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<label>Payment reference note <small>Optional (e.g. UPI reference)</small>
+<input type="text" name="payment_note" maxlength="100" placeholder="e.g. UPI-123456">
+</label>
+<button type="submit" class="button secondary">I've paid</button>
+</form>
+{% endif %}
+</section>
+{% endif %}
+
 <div class="receipt-actions">
 <a class="button primary" href="{{ url_for('student.track',reference=order.reference) }}">Track order {{ icon('arrow',18) }}</a>
 <button type="button" class="button secondary" data-print>Print receipt</button>

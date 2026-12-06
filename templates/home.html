@@ -17,7 +17,10 @@
 <h2 id="categories">Explore the menu</h2>
 <div class="categories">
 {% set images=['idli','dosa','samosa','meals','coffee','pav','salad'] %}
-{% for category in categories %}<a href="{{ url_for('student.menu', category=category.name) }}" class="category"><img src="/static/images/{{ images[loop.index0] }}.webp" alt="" width="100" height="100" decoding="async"><span>{{ category.name }}</span></a>{% endfor %}
+{% for category in categories %}
+{% set img_name = images[loop.index0] ~ '.webp' if loop.index0 < images|length else 'fallback.svg' %}
+<a href="{{ url_for('student.menu', category=category.name) }}" class="category"><img src="/static/images/{{ img_name }}" alt="" width="100" height="100" decoding="async"><span>{{ category.name }}</span></a>
+{% endfor %}
 </div>
 </section>
 
@@ -34,9 +37,9 @@
 <section class="shell workflow" id="how-it-works">
 <div class="section-heading"><div><div class="eyebrow">CAMPUS PICKUP</div><h2>How it works</h2></div></div>
 <div class="workflow-grid">
-<div>{{ icon('cart',25) }}<h3>Build your order</h3><p>Choose your food and how many portions you’d like.</p></div>
-<div>{{ icon('clock',25) }}<h3>Pick a time</h3><p>Choose a pickup slot that fits between classes.</p></div>
-<div>{{ icon('ticket',25) }}<h3>Show your token</h3><p>Bring your pickup token to the counter and pay at the canteen.</p></div>
+<div>{{ icon('cart',25) }}<h3>Build your order</h3><p>Choose your food, review your cart, and adjust quantities anytime.</p></div>
+<div>{{ icon('clock',25) }}<h3>Instant or scheduled pickup</h3><p>Pick up as soon as it is ready or reserve a slot between classes.</p></div>
+<div>{{ icon('ticket',25) }}<h3>Show your token</h3><p>Pay online or at pickup, then collect your food using your token.</p></div>
 </div></section>
 {% endblock %}
 {% block mobile_cart %}{{ mobile_cart() }}{% endblock %}

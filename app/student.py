@@ -7,9 +7,13 @@ import click
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from flask.cli import with_appcontext
 
-from . import IST, LABELS, STAGES, TERMINAL, audit_log, check_rate_limit, db, now, settings, timestamp
+from . import (
+    FULFILMENT_LABELS, IST, LABELS, PAYMENT_LABELS, STAGES, TERMINAL,
+    audit_log, check_rate_limit, current_customer, db, now, settings, timestamp,
+)
 from .data import MENU
 from .accounts import guest_key
+from .payments import demo_claim_enabled, provider_configured
 
 student = Blueprint('student', __name__)
 
@@ -50,6 +54,83 @@ def _window_conflicts(item_windows, win_start, win_end, any_slot_fits):
     return conflicts
 
 
+def _instant_pickup(config, effective_prep, clock, start, close, interval, booked, win_start, win_end):
+    """Compute immediate pickup availability and earliest open slot for today."""
+    ready_dt = clock + timedelta(minutes=effective_prep)
+    opens = config['opens']
+    closes = config['closes']
+    if config['paused']:
+        return {
+            'available': False,
+            'slot': None,
+            'ready_at_label': None,
+            'eta_minutes': effective_prep,
+            'reason': 'Ordering is currently paused.',
+        }
+    if not (opens <= clock.strftime('%H:%M') < closes):
+        return {
+            'available': False,
+            'slot': None,
+            'ready_at_label': None,
+            'eta_minutes': effective_prep,
+            'reason': f'Canteen is closed right now (hours {opens}–{closes} IST).',
+        }
+    if win_start > win_end:
+        return {
+            'available': False,
+            'slot': None,
+            'ready_at_label': None,
+            'eta_minutes': effective_prep,
+            'reason': 'Items in your cart have incompatible serving windows.',
+        }
+    if ready_dt.date() != clock.date():
+        return {
+            'available': False,
+            'slot': None,
+            'ready_at_label': None,
+            'eta_minutes': effective_prep,
+            'reason': 'Preparation finishes after closing or outside item serving windows.',
+        }
+
+    min_slot = ready_dt - timedelta(minutes=max(0, config['duration'] - 1))
+    max_slot = ready_dt + timedelta(minutes=30)
+    candidate_in_window = False
+    slot_dt = start
+    while slot_dt < close:
+        if min_slot <= slot_dt <= max_slot and slot_dt >= start and slot_dt < close:
+            slot_hhmm = slot_dt.strftime('%H:%M')
+            if win_start <= slot_hhmm <= win_end:
+                candidate_in_window = True
+                slot_key = slot_dt.isoformat(timespec='minutes')
+                record = booked.get(slot_key)
+                slot_cap = record['slot_cap'] if record else config['capacity']
+                used = record['used'] if record else 0
+                closed = bool(record and record['closed'])
+                if not closed and used < slot_cap:
+                    return {
+                        'available': True,
+                        'slot': slot_key,
+                        'ready_at_label': ready_dt.strftime('%I:%M %p').lstrip('0') + ' IST',
+                        'slot_label': slot_dt.strftime('%d %b · %I:%M %p').lstrip('0'),
+                        'eta_minutes': effective_prep,
+                        'reason': None,
+                    }
+        slot_dt += interval
+
+    reason = (
+        'Immediate pickup slots are full.'
+        if candidate_in_window
+        else 'Preparation finishes after closing or outside item serving windows.'
+    )
+    return {
+        'available': False,
+        'slot': None,
+        'ready_at_label': None,
+        'eta_minutes': effective_prep,
+        'reason': reason,
+    }
+
+
 def pickup_slots(config, prep, clock, item_windows=None):
     effective_prep = max(config['prep'], prep)
     if item_windows:
@@ -62,9 +143,11 @@ def pickup_slots(config, prep, clock, item_windows=None):
     if config['paused']:
         window_compatible = win_start <= win_end
         conflicts = _window_conflicts(item_windows, win_start, win_end, True) if not window_compatible else []
+        instant = _instant_pickup(config, effective_prep, clock, clock, clock, timedelta(minutes=config['duration']), {}, win_start, win_end)
         return {
             'slots': [],
             'timeline': [],
+            'instant': instant,
             'prep': effective_prep,
             'window_compatible': window_compatible,
             'window_start': win_start,
@@ -81,10 +164,14 @@ def pickup_slots(config, prep, clock, item_windows=None):
         row['starts']: row for row in db().execute("""
             SELECT p.starts, p.closed, COALESCE(p.capacity, ?) AS slot_cap, COUNT(o.id) AS used
             FROM pickup_slots p
-            LEFT JOIN orders o ON o.slot=p.starts AND o.status NOT IN ('Cancelled','Rejected')
+            LEFT JOIN orders o ON o.slot=p.starts AND o.deleted_at IS NULL AND o.status NOT IN ('Cancelled','Rejected')
             WHERE substr(p.starts,1,10) BETWEEN ? AND ? GROUP BY p.starts
         """, (config['capacity'], str(clock.date()), str(clock.date() + timedelta(days=1))))
     }
+
+    instant = _instant_pickup(
+        config, effective_prep, clock, start, close, interval, booked, win_start, win_end
+    )
 
     has_valid_range = win_start <= win_end
     any_slot_fits = False
@@ -146,6 +233,7 @@ def pickup_slots(config, prep, clock, item_windows=None):
     return {
         'slots': slots,
         'timeline': timeline,
+        'instant': instant,
         'prep': effective_prep,
         'window_compatible': window_compatible,
         'window_start': win_start,
@@ -157,19 +245,24 @@ def pickup_slots(config, prep, clock, item_windows=None):
 
 def order_details(reference):
     order = db().execute('SELECT * FROM orders WHERE reference=?', (reference,)).fetchone()
-    if order is not None:
-        owner = db().execute('SELECT * FROM order_owners WHERE order_id=?', (order['id'],)).fetchone()
-        if owner:
-            allowed = (owner['customer_id'] is not None and owner['customer_id'] == session.get('customer')
-                       or owner['guest_key'] is not None and owner['guest_key'] == session.get('guest_key'))
-        else:
-            # Older tickets were issued as private bearer links, before accounts existed.
-            # Seeded examples have no customer. Their references stay staff-side.
-            allowed = not order['demo']
-        if not allowed:
-            abort(404)
     if order is None:
         abort(404)
+    owner = db().execute('SELECT * FROM order_owners WHERE order_id=?', (order['id'],)).fetchone()
+    if owner:
+        customer = current_customer()
+        customer_id = customer['id'] if customer else None
+        allowed = (
+            owner['customer_id'] is not None and owner['customer_id'] == customer_id
+            or owner['guest_key'] is not None and owner['guest_key'] == session.get('guest_key')
+        )
+    else:
+        # Older tickets were issued as private bearer links, before accounts existed.
+        # Seeded examples have no customer. Their references stay staff-side.
+        allowed = not order['demo']
+    if not allowed:
+        abort(404)
+    if order['deleted_at'] is not None:
+        return order, [], []
     items = db().execute('SELECT * FROM order_items WHERE order_id=? ORDER BY item_id', (order['id'],)).fetchall()
     history = db().execute('SELECT * FROM status_history WHERE order_id=? ORDER BY id', (order['id'],)).fetchall()
     return order, items, history
@@ -186,18 +279,41 @@ def home():
 
 @student.get('/menu')
 def menu():
-    return render_template('menu.html', items=menu_items(),
-                           categories=db().execute('SELECT * FROM categories ORDER BY id').fetchall())
+    items = menu_items()
+    available_items = [i for i in items if i['available'] and i['stock'] > 0]
+    sold_out_items = [i for i in items if not i['available'] or i['stock'] == 0]
+    return render_template(
+        'menu.html',
+        items=items,
+        available_items=available_items,
+        sold_out_items=sold_out_items,
+        categories=db().execute('SELECT * FROM categories ORDER BY id').fetchall(),
+    )
+
+
+@student.get('/cart')
+def cart():
+    guest_key()
+    return render_template('cart.html', items=menu_items(), config=settings())
 
 
 @student.get('/checkout')
 def checkout():
+    customer = current_customer()
     guest_key()
     key = session.get('checkout_key')
     if not key or db().execute('SELECT 1 FROM orders WHERE request_key=?', (key,)).fetchone():
         session['checkout_key'] = secrets.token_urlsafe(24)
-    return render_template('checkout.html', items=menu_items(), config=settings(), date=now().date(),
-                           checkout_key=session['checkout_key'])
+    return render_template(
+        'checkout.html',
+        customer=customer,
+        items=menu_items(),
+        config=settings(),
+        date=now().date(),
+        checkout_key=session['checkout_key'],
+        online_enabled=provider_configured(),
+        demo_payment_claim=demo_claim_enabled(),
+    )
 
 
 @student.get('/api/slots')
@@ -228,14 +344,33 @@ def slots():
     return jsonify(**pickup_slots(config, prep, now(), item_windows=item_windows))
 
 
-def save_order(connection, guest, usn, notes, slot, request_key, items, created, demo=0):
+def save_order(
+    connection,
+    guest,
+    usn,
+    notes,
+    slot,
+    request_key,
+    items,
+    created,
+    demo=0,
+    fulfilment_mode='schedule',
+    payment_method='cash',
+    payment_status='awaiting_payment',
+):
     total = sum(item['price'] * quantity for item, quantity in items)
     reference = secrets.token_urlsafe(32)
     connection.execute('INSERT OR IGNORE INTO pickup_slots(starts) VALUES(?)', (slot,))
     order_id = connection.execute("""
-        INSERT INTO orders(reference,request_key,guest,usn,notes,slot,created,total,demo)
-        VALUES(?,?,?,?,?,?,?,?,?)
-    """, (reference, request_key, guest, usn, notes, slot, created, total, demo)).lastrowid
+        INSERT INTO orders(
+            reference, request_key, guest, usn, notes, slot, created, total, demo,
+            fulfilment_mode, payment_method, payment_status
+        )
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    """, (
+        reference, request_key, guest, usn, notes, slot, created, total, demo,
+        fulfilment_mode, payment_method, payment_status,
+    )).lastrowid
     connection.execute('UPDATE orders SET token=? WHERE id=?', (f'MIT-{order_id:04d}', order_id))
     connection.execute("INSERT INTO status_history(order_id,status,created) VALUES(?,'Placed',?)", (order_id, created))
     for item, quantity in items:
@@ -251,78 +386,164 @@ def save_order(connection, guest, usn, notes, slot, request_key, items, created,
 
 @student.post('/api/orders')
 def place_order():
+    customer = current_customer()
+    if not customer:
+        return jsonify(error='Sign in with an approved student or faculty account to place an order.'), 401
+    if customer['status'] != 'approved':
+        abort(403, 'Your account is pending admin approval and cannot place new orders.')
+
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         abort(400, 'Invalid order.')
-    allowed = {'guest', 'usn', 'notes', 'slot', 'items', 'key'}
+    allowed = {'guest', 'usn', 'notes', 'slot', 'items', 'key', 'fulfilment_mode', 'payment_method'}
     if payload.keys() - allowed:
         abort(400, 'Unexpected order fields. Prices are calculated at the canteen.')
-    fields = [payload.get(name, '') for name in ('guest', 'usn', 'notes', 'slot', 'key')]
-    if any(not isinstance(value, str) for value in fields):
+
+    raw_fields = {
+        'guest': payload.get('guest', ''),
+        'usn': payload.get('usn', ''),
+        'notes': payload.get('notes', ''),
+        'slot': payload.get('slot', ''),
+        'key': payload.get('key', ''),
+        'fulfilment_mode': payload.get('fulfilment_mode', 'schedule'),
+        'payment_method': payload.get('payment_method', 'cash'),
+    }
+    if any(not isinstance(value, str) for value in raw_fields.values()):
         abort(400, 'Enter valid checkout details.')
-    guest, usn, notes, slot, key = (value.strip() for value in fields)
-    if not (1 <= len(guest) <= 60 and re.fullmatch(r'[A-Za-z0-9]{4,20}', usn) and len(notes) <= 250):
-        abort(400, 'Enter a demo name, an alphanumeric sample USN and up to 250 characters of instructions.')
+
+    notes = raw_fields['notes'].strip()
+    slot = raw_fields['slot'].strip()
+    key = raw_fields['key'].strip()
+    fulfilment_mode = raw_fields['fulfilment_mode'].strip().lower()
+    payment_method = raw_fields['payment_method'].strip().lower()
+
+    if len(notes) > 250:
+        abort(400, 'Order instructions can be up to 250 characters.')
+    if fulfilment_mode not in ('instant', 'schedule'):
+        abort(400, 'Choose instant or scheduled pickup.')
+    if payment_method not in ('cash', 'online'):
+        abort(400, 'Choose cash or online payment.')
     if not key or key != session.get('checkout_key'):
         abort(400, 'Reload checkout to start a new order.')
+
     quantities = payload.get('items')
     if not isinstance(quantities, dict) or not 1 <= len(quantities) <= 30:
         abort(400, 'Add between 1 and 30 different food items.')
     if any(not re.fullmatch(r'[1-9][0-9]{0,17}', item_id) or type(qty) is not int or not 1 <= qty <= 20
            for item_id, qty in quantities.items()):
         abort(400, 'Each quantity must be between 1 and 20.')
+
+    guest = (customer['full_name'] or customer['username']).strip()[:60]
+    if customer['role'] == 'student':
+        usn = (customer['usn'] or '').strip().upper()
+        if not usn:
+            abort(400, 'Your student profile is missing a USN.')
+    else:
+        usn = 'FACULTY'
+
+    payment_status = (
+        'pending_provider'
+        if (payment_method == 'online' and provider_configured())
+        else 'awaiting_payment'
+    )
+
     connection = db()
     with connection:
         connection.execute('BEGIN IMMEDIATE')
-        prior = connection.execute('SELECT reference FROM orders WHERE request_key=?', (key,)).fetchone()
+        prior = connection.execute(
+            """
+            SELECT o.reference, o.deleted_at, o.payment_method, o.payment_status, ow.customer_id
+            FROM orders o
+            LEFT JOIN order_owners ow ON ow.order_id = o.id
+            WHERE o.request_key = ?
+            """,
+            (key,),
+        ).fetchone()
         if prior:
-            reference = prior['reference']
-        else:
-            customer = session.get('customer')
-            rl_identity = (
-                f'customer:{customer}'
-                if customer is not None
-                else (session.get('guest_key') or request.remote_addr or 'unknown')
+            if prior['customer_id'] != customer['id']:
+                abort(403, 'Reload checkout to start a new order.')
+            if prior['deleted_at'] is not None:
+                return jsonify(error='Order removed by canteen admin.', removed=True), 410
+            return jsonify(
+                url=url_for('student.receipt', reference=prior['reference']),
+                reference=prior['reference'],
+                payment_method=prior['payment_method'],
+                payment_status=prior['payment_status'],
             )
-            check_rate_limit(connection, 'orders', rl_identity, 30, 60)
-            items = []
-            for item_id, quantity in quantities.items():
-                item = connection.execute('SELECT * FROM menu WHERE id=?',
-                                          (item_id,)).fetchone()
-                if not item or item['archived'] or not item['available'] or item['stock'] < quantity:
-                    abort(400, f"{item['name'] if item else 'An item'} has insufficient stock or is unavailable.")
-                items.append((item, quantity))
-            clock = now()
-            item_windows = [(item['id'], item['name'], item['serving_start'], item['serving_end']) for item, _ in items]
-            slot_info = pickup_slots(settings(), max(i['prep'] for i, _ in items), clock, item_windows=item_windows)
-            if not slot_info['window_compatible']:
-                conflict_names = ', '.join(conflict['name'] for conflict in slot_info['conflicts'])
-                abort(400, (
-                    f'Selected items have incompatible serving windows ({conflict_names}).'
-                    if conflict_names else 'Selected items have incompatible serving windows.'
-                ))
+
+        check_rate_limit(connection, 'orders', f"customer:{customer['id']}", 30, 60)
+        items = []
+        for item_id, quantity in quantities.items():
+            item = connection.execute('SELECT * FROM menu WHERE id=?', (item_id,)).fetchone()
+            if not item or item['archived'] or not item['available'] or item['stock'] < quantity:
+                abort(400, f"{item['name'] if item else 'An item'} has insufficient stock or is unavailable.")
+            items.append((item, quantity))
+
+        clock = now()
+        item_windows = [(item['id'], item['name'], item['serving_start'], item['serving_end']) for item, _ in items]
+        slot_info = pickup_slots(settings(), max(i['prep'] for i, _ in items), clock, item_windows=item_windows)
+        if not slot_info['window_compatible']:
+            conflict_names = ', '.join(conflict['name'] for conflict in slot_info['conflicts'])
+            abort(400, (
+                f'Selected items have incompatible serving windows ({conflict_names}).'
+                if conflict_names else 'Selected items have incompatible serving windows.'
+            ))
+
+        if fulfilment_mode == 'instant':
+            if not slot_info['instant']['available']:
+                abort(400, slot_info['instant']['reason'] or 'Instant pickup is unavailable right now.')
+            chosen_slot = slot_info['instant']['slot']
+        else:
             if slot not in {entry['value'] for entry in slot_info['slots']}:
                 matching = next((entry for entry in slot_info['timeline'] if entry['value'] == slot), None)
                 if matching and matching['status'] == 'window_incompatible':
                     abort(400, f"That pickup time is outside the serving window ({slot_info['window_start']}–{slot_info['window_end']}).")
                 abort(400, 'That pickup time is unavailable. Choose another slot.')
-            reference, order_id = save_order(connection, guest, usn.upper(), notes, slot, key, items,
-                                             clock.isoformat(timespec='seconds'))
-            connection.execute('INSERT INTO order_owners VALUES(?,?,?)',
-                               (order_id, customer, None if customer else guest_key()))
-            actor_type = 'customer' if customer is not None else 'guest'
-            actor_label = session.get('username') or 'guest'
-            audit_log(connection, actor_type, customer, actor_label, 'order.placed', 'order', order_id,
-                      f'token=MIT-{order_id:04d} slot={slot}')
-    return jsonify(url=url_for('student.receipt', reference=reference))
+            chosen_slot = slot
+
+        reference, order_id = save_order(
+            connection,
+            guest,
+            usn,
+            notes,
+            chosen_slot,
+            key,
+            items,
+            clock.isoformat(timespec='seconds'),
+            fulfilment_mode=fulfilment_mode,
+            payment_method=payment_method,
+            payment_status=payment_status,
+        )
+        connection.execute('INSERT INTO order_owners VALUES(?,?,?)', (order_id, customer['id'], None))
+        actor_label = customer['full_name'] or customer['username']
+        audit_log(
+            connection,
+            'customer',
+            customer['id'],
+            actor_label,
+            'order.placed',
+            'order',
+            order_id,
+            f'token=MIT-{order_id:04d} slot={chosen_slot} mode={fulfilment_mode} pay={payment_method}',
+        )
+    return jsonify(
+        url=url_for('student.receipt', reference=reference),
+        reference=reference,
+        payment_method=payment_method,
+        payment_status=payment_status,
+    )
 
 
 def _cancel_order(reference):
     order, _, _ = order_details(reference)
+    if order['deleted_at'] is not None:
+        return order
     connection = db()
     with connection:
         connection.execute('BEGIN IMMEDIATE')
         current = connection.execute('SELECT * FROM orders WHERE id=?', (order['id'],)).fetchone()
+        if current and current['deleted_at'] is not None:
+            return current
         if not current or current['status'] != 'Placed':
             abort(400, 'Only orders in Placed status can be cancelled.')
         created = timestamp()
@@ -338,16 +559,20 @@ def _cancel_order(reference):
         connection.execute("UPDATE orders SET status='Cancelled' WHERE id=?", (current['id'],))
         connection.execute("INSERT INTO status_history(order_id,status,created) VALUES(?,'Cancelled',?)",
                            (current['id'], created))
-        customer = session.get('customer')
+        customer = current_customer()
         actor_type = 'customer' if customer is not None else 'guest'
-        actor_label = session.get('username') or 'guest'
-        audit_log(connection, actor_type, customer, actor_label, 'order.cancelled', 'order', current['id'],
+        actor_id = customer['id'] if customer is not None else None
+        actor_label = (customer['full_name'] or customer['username']) if customer is not None else 'guest'
+        audit_log(connection, actor_type, actor_id, actor_label, 'order.cancelled', 'order', current['id'],
                   f"token={current['token']}")
+    return None
 
 
 @student.post('/order/<reference>/cancel')
 def cancel_order(reference):
-    _cancel_order(reference)
+    removed = _cancel_order(reference)
+    if removed is not None:
+        return render_template('removed_order.html', order=removed, message='Order removed by canteen admin.'), 410
     flash('Order cancelled.')
     next_url = request.form.get('next')
     target = '/my-orders' if next_url == '/my-orders' else url_for('student.receipt', reference=reference)
@@ -356,28 +581,115 @@ def cancel_order(reference):
 
 @student.post('/api/order/<reference>/cancel')
 def api_cancel_order(reference):
-    _cancel_order(reference)
+    removed = _cancel_order(reference)
+    if removed is not None:
+        return jsonify(error='Order removed by canteen admin.', removed=True), 410
     return jsonify(status='Cancelled', label=LABELS.get('Cancelled', 'Cancelled'), can_cancel=False)
+
+
+@student.post('/order/<reference>/report-payment')
+def report_payment(reference):
+    if not demo_claim_enabled():
+        abort(403, 'Demo payment reporting is disabled.')
+    customer = current_customer()
+    if not customer:
+        abort(401, 'Sign in to report payment.')
+    order = db().execute(
+        """
+        SELECT o.*
+        FROM orders o
+        JOIN order_owners ow ON ow.order_id = o.id
+        WHERE o.reference = ? AND ow.customer_id = ?
+        """,
+        (reference, customer['id']),
+    ).fetchone()
+    if order is None:
+        abort(404)
+    if order['deleted_at'] is not None:
+        return render_template('removed_order.html', order=order, message='Order removed by canteen admin.'), 410
+
+    note = (request.form.get('note') or request.form.get('payment_note') or '').strip()[:120]
+    connection = db()
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        current = connection.execute('SELECT * FROM orders WHERE id=?', (order['id'],)).fetchone()
+        if current is None:
+            abort(404)
+        if current['deleted_at'] is not None:
+            return render_template('removed_order.html', order=current, message='Order removed by canteen admin.'), 410
+        if current['status'] in ('Cancelled', 'Rejected'):
+            abort(400, 'Cannot report payment for a cancelled or rejected order.')
+        if current['payment_status'] not in ('awaiting_payment', 'pending_provider'):
+            abort(400, 'Payment has already been reported or verified for this order.')
+        connection.execute(
+            "UPDATE orders SET payment_status='reported_paid', payment_note=? WHERE id=?",
+            (note, current['id']),
+        )
+        actor_label = customer['full_name'] or customer['username']
+        audit_log(
+            connection,
+            'customer',
+            customer['id'],
+            actor_label,
+            'payment.reported',
+            'order',
+            str(current['id']),
+            f"token={current['token']}",
+        )
+    flash('Payment reported — awaiting staff verification.')
+    return redirect(url_for('student.receipt', reference=reference), code=303)
 
 
 @student.get('/order/<reference>')
 def receipt(reference):
     order, items, history = order_details(reference)
-    return render_template('receipt.html', order=order, items=items, history=history)
+    if order['deleted_at'] is not None:
+        return render_template('removed_order.html', order=order, message='Order removed by canteen admin.'), 410
+    return render_template(
+        'receipt.html',
+        order=order,
+        items=items,
+        history=history,
+        stages=STAGES,
+        terminal=TERMINAL,
+        demo_payment_claim=demo_claim_enabled(),
+        online_enabled=provider_configured(),
+    )
 
 
 @student.get('/order/<reference>/track')
 def track(reference):
-    order, _, history = order_details(reference)
-    return render_template('track.html', order=order, history=history, stages=STAGES, terminal=TERMINAL)
+    order, items, history = order_details(reference)
+    if order['deleted_at'] is not None:
+        return render_template('removed_order.html', order=order, message='Order removed by canteen admin.'), 410
+    return render_template(
+        'track.html',
+        order=order,
+        items=items,
+        history=history,
+        stages=STAGES,
+        terminal=TERMINAL,
+        demo_payment_claim=demo_claim_enabled(),
+        online_enabled=provider_configured(),
+    )
 
 
 @student.get('/api/order/<reference>')
 def status(reference):
     order, _, history = order_details(reference)
+    if order['deleted_at'] is not None:
+        return jsonify(error='Order removed by canteen admin.', removed=True), 410
+    pay_status = order['payment_status']
+    fulfilment = order['fulfilment_mode']
     return jsonify(
         status=order['status'],
         label=LABELS.get(order['status'], order['status']),
+        payment_status=pay_status,
+        payment_label=PAYMENT_LABELS.get(pay_status, pay_status),
+        payment_method=order['payment_method'],
+        fulfilment_mode=fulfilment,
+        fulfilment_label=FULFILMENT_LABELS.get(fulfilment, fulfilment),
+        assigned_staff_name=order['assigned_staff_name'],
         can_cancel=order['status'] == 'Placed',
         refreshed_at=now().strftime('%I:%M:%S %p IST').lstrip('0'),
         history=[dict(row) for row in history],

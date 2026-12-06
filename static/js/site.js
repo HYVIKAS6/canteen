@@ -32,9 +32,28 @@ function updateCart() {
   const entries = Object.entries(cart);
   const count = entries.reduce((sum, [, qty]) => sum + qty, 0);
   const total = entries.reduce((sum, [id, qty]) => sum + Number(products.get(id)?.price || 0) * qty, 0);
+  const invalidCart = hasInvalidCartItems();
+
   all('[data-cart-count]').forEach(el => { el.textContent = count; });
   all('[data-cart-total]').forEach(el => { el.textContent = currency(total); });
   all('[data-mobile-cart]').forEach(el => { el.hidden = !count; });
+
+  const cartEmpty = find('#cart-empty');
+  const cartContent = find('#cart-content');
+  if (cartEmpty && cartContent) {
+    cartEmpty.hidden = Boolean(count);
+    cartContent.hidden = !count;
+  }
+
+  all('[data-cart-invalid-notice]').forEach(el => {
+    el.hidden = !(count > 0 && invalidCart);
+  });
+  all('[data-cart-checkout]').forEach(el => {
+    el.hidden = !count || invalidCart;
+  });
+  all('[data-cart-checkout-disabled]').forEach(el => {
+    el.hidden = !(count > 0 && invalidCart);
+  });
 
   all('[data-cart-lines]').forEach(el => {
     el.replaceChildren();
@@ -138,15 +157,19 @@ all('[data-add]').forEach(button => button.addEventListener('click', () => {
   }, 1200);
 }));
 
-// Menu filtering & quick category pill sync
+// Menu filtering across available & sold-out grids
 if (find('#filters')) {
-  const cards = all('[data-food]');
+  const grid = find('#menu-grid');
+  const soldGrid = find('#sold-out-grid');
+  const soldSection = find('#sold-out-section');
+  const soldCountEl = find('#sold-out-count');
+  const availCards = grid ? [...grid.querySelectorAll('[data-food]')] : [];
+  const soldCards = soldGrid ? [...soldGrid.querySelectorAll('[data-food]')] : [];
   const pills = all('[data-cat-pill]');
   const categorySelect = find('#food-category');
   const searchInput = find('#food-search');
   const sortSelect = find('#food-sort');
   const vegCheck = find('#food-veg');
-  const grid = find('#menu-grid');
   let wasSorted = false;
 
   function syncCategoryPills(activeCategory) {
@@ -156,26 +179,38 @@ if (find('#filters')) {
     });
   }
 
-  function filter() {
-    const query = searchInput.value.trim().toLowerCase();
-    const category = categorySelect.value;
-    const sort = sortSelect.value;
-    syncCategoryPills(category);
-    const ordered = sort ? [...cards].sort((a, b) => (Number(a.dataset.price) - Number(b.dataset.price)) * (sort === 'asc' ? 1 : -1)) : cards;
-    const reorder = Boolean(sort) || wasSorted;
-    let count = 0;
+  function applyFilterToGroup(cards, container, query, category, sort, reorder) {
+    const ordered = sort
+      ? [...cards].sort((a, b) => (Number(a.dataset.price) - Number(b.dataset.price)) * (sort === 'asc' ? 1 : -1))
+      : cards;
+    let visibleCount = 0;
     for (const card of ordered) {
       const p = card.dataset;
       const matchesQuery = (p.name + ' ' + p.description).toLowerCase().includes(query);
       const matchesCategory = !category || category === p.category;
       const matchesVeg = !vegCheck.checked || p.dietary !== 'Non-vegetarian';
       card.hidden = !(matchesQuery && matchesCategory && matchesVeg);
-      if (!card.hidden) count++;
-      if (reorder) grid.append(card);
+      if (!card.hidden) visibleCount++;
+      if (reorder && container) container.append(card);
     }
+    return visibleCount;
+  }
+
+  function filter() {
+    const query = searchInput.value.trim().toLowerCase();
+    const category = categorySelect.value;
+    const sort = sortSelect.value;
+    syncCategoryPills(category);
+    const reorder = Boolean(sort) || wasSorted;
+
+    const availCount = applyFilterToGroup(availCards, grid, query, category, sort, reorder);
+    const soldCount = applyFilterToGroup(soldCards, soldGrid, query, category, sort, reorder);
+
     wasSorted = Boolean(sort);
-    find('#no-food').hidden = Boolean(count);
-    find('#food-count').textContent = `${count} ${count === 1 ? 'item' : 'items'}`;
+    if (soldSection) soldSection.hidden = soldCount === 0;
+    if (soldCountEl) soldCountEl.textContent = `${soldCount} ${soldCount === 1 ? 'item' : 'items'}`;
+    find('#no-food').hidden = (availCount + soldCount) > 0;
+    find('#food-count').textContent = `${availCount} ${availCount === 1 ? 'item' : 'items'}`;
   }
 
   pills.forEach(pill => {
@@ -189,10 +224,50 @@ if (find('#filters')) {
   filter();
 }
 
-// Checkout: Pickup Timeline + Slot Sync + Serving Window Conflict Handling
+// Accessible Password Visibility Toggles
+all('[data-pw-toggle]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const field = btn.closest('.password-field');
+    const input = field?.querySelector('input');
+    if (!input) return;
+    const showing = input.type === 'text';
+    input.type = showing ? 'password' : 'text';
+    const nextVisible = !showing;
+    btn.setAttribute('aria-pressed', nextVisible ? 'true' : 'false');
+    btn.setAttribute('aria-label', nextVisible ? 'Hide password' : 'Show password');
+    const showIcon = btn.querySelector('[data-pw-icon="show"]');
+    const hideIcon = btn.querySelector('[data-pw-icon="hide"]');
+    if (showIcon) showIcon.hidden = nextVisible;
+    if (hideIcon) hideIcon.hidden = !nextVisible;
+  });
+});
+
+// Registration Role Toggle (Student vs Faculty)
+const accountForm = find('#account-form');
+if (accountForm && accountForm.dataset.authAction === 'register') {
+  const roleInputs = [...accountForm.querySelectorAll('input[name="role"]')];
+  const studentOnly = accountForm.querySelector('[data-student-only]');
+  const usnInput = studentOnly?.querySelector('input[name="usn"]');
+
+  function syncRoleFields() {
+    const selected = roleInputs.find(r => r.checked)?.value || 'student';
+    const isFaculty = selected === 'faculty';
+    if (studentOnly) studentOnly.hidden = isFaculty;
+    if (usnInput) {
+      usnInput.disabled = isFaculty;
+      usnInput.required = !isFaculty;
+    }
+  }
+
+  roleInputs.forEach(radio => radio.addEventListener('change', syncRoleFields));
+  syncRoleFields();
+}
+
+// Checkout: Instant vs Schedule Fulfilment, Pickup Timeline, Payment Choice
 let slotVersion = 0;
 let submitting = false;
 let manualSlotChosen = false;
+let instantState = { available: false, ready_at_label: '', eta_minutes: null, reason: '', slot: '' };
 
 function getTomorrowIso(todayIso) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(todayIso || '')) return '';
@@ -248,6 +323,60 @@ function normalizeSlot(slot, data, todayIso, tomorrowIso) {
   };
 }
 
+function getSelectedFulfilmentMode() {
+  return checkout?.querySelector('input[name="fulfilment_mode"]:checked')?.value || 'schedule';
+}
+
+function updateCheckoutUIState() {
+  if (!checkout) return;
+  const canOrder = checkout.dataset.canOrder === 'true';
+  const mode = getSelectedFulfilmentMode();
+  const instantPanel = find('#instant-panel');
+  const schedulePanel = find('#schedule-panel');
+  const select = find('#pickup-slot');
+  const submit = checkout.querySelector('[type=submit]');
+  const summaryEl = find('#selected-pickup-summary');
+
+  if (instantPanel) instantPanel.hidden = mode !== 'instant';
+  if (schedulePanel) schedulePanel.hidden = mode !== 'schedule';
+
+  const hasValidCart = Object.keys(cart).length > 0 && !hasInvalidCartItems();
+  const selectableOptionCount = select ? [...select.options].filter(o => o.value).length : 0;
+
+  if (select) {
+    if (!canOrder || mode === 'instant') {
+      select.disabled = true;
+      select.required = false;
+    } else {
+      select.disabled = !selectableOptionCount || submitting;
+      select.required = selectableOptionCount > 0;
+    }
+  }
+
+  if (summaryEl) {
+    if (!hasValidCart) {
+      summaryEl.textContent = 'Selected pickup: Update your cart to choose a pickup option.';
+    } else if (mode === 'instant') {
+      summaryEl.textContent = instantState.available
+        ? `Selected pickup: Instant Pickup (ready around ${instantState.ready_at_label}${instantState.eta_minutes ? `, ~${instantState.eta_minutes} min` : ''})`
+        : `Selected pickup: Instant Pickup unavailable (${instantState.reason || 'choose Schedule Pickup'})`;
+    } else {
+      const selectedOption = select?.selectedOptions?.[0];
+      summaryEl.textContent = select?.value && selectedOption
+        ? `Selected pickup: Scheduled · ${selectedOption.textContent}`
+        : 'Selected pickup: Choose a pickup slot above.';
+    }
+  }
+
+  if (submit) {
+    const readyToSubmit = canOrder && !submitting && hasValidCart && (
+      (mode === 'instant' && instantState.available) ||
+      (mode === 'schedule' && Boolean(select?.value))
+    );
+    submit.disabled = !readyToSubmit;
+  }
+}
+
 function syncTimelineSelection(selectedValue) {
   const timeline = find('#pickup-timeline');
   if (!timeline) return;
@@ -256,6 +385,7 @@ function syncTimelineSelection(selectedValue) {
     btn.setAttribute('aria-checked', selected ? 'true' : 'false');
     btn.classList.toggle('is-selected', selected);
   });
+  updateCheckoutUIState();
 }
 
 function renderConflictBanner(data, ids) {
@@ -344,9 +474,62 @@ function renderPickupTimeline(normalizedSlots, selectedValue, select) {
   }
 }
 
+function renderInstantState(instantData) {
+  const canOrder = checkout?.dataset.canOrder === 'true';
+  const instantRadio = find('#mode-instant');
+  const scheduleRadio = find('#mode-schedule');
+  const badge = find('#instant-badge');
+  const panelBadge = find('#instant-panel-badge');
+  const subtitle = find('#instant-subtitle');
+  const detail = find('#instant-detail');
+
+  if (instantData && instantData.available) {
+    instantState = {
+      available: true,
+      ready_at_label: instantData.ready_at_label || 'Soon',
+      eta_minutes: instantData.eta_minutes ?? null,
+      reason: '',
+      slot: instantData.slot || ''
+    };
+    if (instantRadio) instantRadio.disabled = !canOrder;
+    if (badge) {
+      badge.textContent = 'Available';
+      badge.className = 'status-pill state-approved';
+    }
+    if (panelBadge) {
+      panelBadge.textContent = 'Available';
+      panelBadge.className = 'status-pill state-approved';
+    }
+    const etaText = instantState.eta_minutes ? ` (~${instantState.eta_minutes} min)` : '';
+    if (subtitle) subtitle.textContent = `Ready around ${instantState.ready_at_label}${etaText}`;
+    if (detail) detail.textContent = `Earliest realistic ready time: ${instantState.ready_at_label}${etaText}. We will mark your order as Instant Pickup.`;
+  } else {
+    const reason = instantData?.reason || 'Instant pickup is currently unavailable.';
+    instantState = { available: false, ready_at_label: '', eta_minutes: null, reason, slot: '' };
+    if (instantRadio) {
+      instantRadio.disabled = true;
+      if (instantRadio.checked && scheduleRadio) scheduleRadio.checked = true;
+    }
+    if (badge) {
+      badge.textContent = 'Unavailable';
+      badge.className = 'status-pill state-cancelled';
+    }
+    if (panelBadge) {
+      panelBadge.textContent = 'Unavailable';
+      panelBadge.className = 'status-pill state-cancelled';
+    }
+    if (subtitle) subtitle.textContent = reason;
+    if (detail) detail.textContent = reason;
+  }
+}
+
 if (checkout) {
   const select = find('#pickup-slot');
   const timeline = find('#pickup-timeline');
+
+  checkout.querySelectorAll('input[name="fulfilment_mode"]').forEach(radio => {
+    radio.addEventListener('change', updateCheckoutUIState);
+  });
 
   select?.addEventListener('change', () => {
     manualSlotChosen = Boolean(select.value);
@@ -386,7 +569,7 @@ async function refreshSlots() {
   const previous = select.value;
 
   select.disabled = true;
-  submit.disabled = true;
+  if (submit) submit.disabled = true;
   if (conflictBox) conflictBox.hidden = true;
 
   const ids = Object.keys(cart);
@@ -396,6 +579,8 @@ async function refreshSlots() {
       timeline.replaceChildren(node('p', ids.length ? 'Adjust unavailable items in Order summary to load pickup slots.' : 'Add items from the menu to see available pickup slots.', 'empty'));
     }
     if (pickupNote) pickupNote.textContent = '';
+    renderInstantState({ available: false, reason: ids.length ? 'Adjust unavailable cart items first.' : 'Add items to check instant pickup.' });
+    updateCheckoutUIState();
     return;
   }
 
@@ -407,11 +592,14 @@ async function refreshSlots() {
     const data = await response.json();
     if (version !== slotVersion) return;
 
+    renderInstantState(data.instant || null);
+
     if (data.window_compatible === false) {
       select.replaceChildren(new Option('No compatible pickup window', ''));
       if (timeline) timeline.replaceChildren();
       renderConflictBanner(data, ids);
       if (pickupNote) pickupNote.textContent = '';
+      updateCheckoutUIState();
       return;
     }
 
@@ -434,24 +622,39 @@ async function refreshSlots() {
 
     renderPickupTimeline(normalized, select.value, select);
     if (pickupNote) pickupNote.textContent = `Estimated preparation time: ${data.prep} minutes.`;
-    select.disabled = !selectable.length || submitting;
-    submit.disabled = select.disabled;
+    updateCheckoutUIState();
   } catch {
     if (version !== slotVersion) return;
     if (pickupNote) pickupNote.textContent = 'Unable to load pickup times. Reload to retry.';
+    updateCheckoutUIState();
   }
 }
 
 if (checkout) {
   checkout.addEventListener('submit', async event => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || checkout.dataset.canOrder !== 'true') return;
     submitting = true;
     const submit = checkout.querySelector('[type=submit]');
     const error = find('#order-error');
-    submit.disabled = true;
+    if (submit) submit.disabled = true;
     error.hidden = true;
-    const payload = { ...Object.fromEntries(new FormData(checkout)), items: cart, key: checkout.dataset.key };
+
+    const formData = new FormData(checkout);
+    const mode = getSelectedFulfilmentMode();
+    const payload = {
+      fulfilment_mode: mode,
+      payment_method: formData.get('payment_method') || 'cash',
+      notes: String(formData.get('notes') || ''),
+      items: cart,
+      key: checkout.dataset.key
+    };
+    if (mode === 'schedule') {
+      payload.slot = String(formData.get('slot') || '');
+    } else if (instantState.slot) {
+      payload.slot = instantState.slot;
+    }
+
     try {
       const response = await fetch('/api/orders', {
         method: 'POST',
@@ -461,7 +664,7 @@ if (checkout) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not place order.');
       localStorage.removeItem('mit-bite-cart');
-      location.assign(result.url);
+      location.assign(result.checkout_url || result.url);
     } catch (failure) {
       error.textContent = `${failure.message} Your cart has been kept.`;
       error.hidden = false;
@@ -471,7 +674,7 @@ if (checkout) {
   });
 }
 
-// Confirmation prompt for CSRF-protected cancel forms (CSP-safe, no inline handlers)
+// Confirmation prompt for CSRF-protected cancel forms
 all('form[data-confirm]').forEach(form => {
   form.addEventListener('submit', event => {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
@@ -480,13 +683,43 @@ all('form[data-confirm]').forEach(form => {
 
 find('[data-print]')?.addEventListener('click', () => window.print());
 
-// Live status polling on track page (pauses when tab is hidden, polls on visibility return + manual refresh)
+// Sandbox online payment trigger on receipt / track page
+all('[data-online-pay]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const endpoint = btn.dataset.onlinePay;
+    if (!endpoint) return;
+    btn.disabled = true;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({})
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Unable to start online payment.');
+      if (result.checkout_url || result.sandbox_url || result.url) location.assign(result.checkout_url || result.sandbox_url || result.url);
+      else location.reload();
+    } catch (err) {
+      const pollError = find('#poll-error');
+      if (pollError) {
+        pollError.textContent = err.message || 'Unable to complete online payment right now.';
+        pollError.hidden = false;
+      }
+      btn.disabled = false;
+    }
+  });
+});
+
+// Live status & payment status polling on receipt and track pages
 const tracking = find('[data-track]');
 if (tracking) {
   const refreshedEl = find('#track-refreshed');
   const refreshBtn = find('#track-refresh-btn');
   const pollError = find('#poll-error');
-  const statusEl = find('#track-status');
+  const statusEl = find('#track-status') || find('[data-order-status]');
+  const paymentEls = all('[data-payment-status]');
+  let initialStatus = statusEl?.textContent.trim() || '';
+  let initialPayment = paymentEls[0]?.textContent.trim() || '';
   let polling = false;
 
   function setRefreshedTime() {
@@ -501,14 +734,32 @@ if (tracking) {
     if (refreshBtn) refreshBtn.disabled = true;
     try {
       const response = await fetch(tracking.dataset.track, { cache: 'no-store' });
+      if (response.status === 404 || response.status === 410) {
+        location.reload();
+        return;
+      }
       if (!response.ok) throw new Error();
       const data = await response.json();
+      if (data.removed) {
+        location.reload();
+        return;
+      }
       const statusText = data.label || { Placed: 'Order Placed', Ready: 'Ready for Pickup' }[data.status] || data.status;
+      const rawPayText = data.payment_label || data.payment_status || '';
+      const payText = {
+        reported_paid: 'Payment Reported',
+        pending_provider: 'Pending Online Payment',
+        awaiting_payment: 'Awaiting Payment'
+      }[rawPayText] || rawPayText;
       if (pollError) pollError.hidden = true;
       if (refreshedEl && data.refreshed_at) refreshedEl.textContent = `Last refreshed: ${data.refreshed_at}`;
       else setRefreshedTime();
-      if (statusEl && statusEl.textContent.trim() !== statusText) {
-        statusEl.textContent = statusText;
+
+      const statusChanged = statusText && initialStatus && statusText !== initialStatus;
+      const payChanged = payText && initialPayment && payText !== initialPayment;
+      if (statusChanged || payChanged) {
+        if (statusEl && statusText) statusEl.textContent = statusText;
+        if (payText) paymentEls.forEach(el => { el.textContent = payText; });
         location.reload();
       }
     } catch {

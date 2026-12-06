@@ -1,16 +1,97 @@
 {% extends 'base.html' %}
-{% block title %}{{ 'Create account' if action=='register' else 'Student sign-in' }} • MIT BITE{% endblock %}
+{% block title %}{{ 'Create account' if action=='register' else 'Sign in' }} • MIT BITE{% endblock %}
 {% block content %}
+{% set is_register = (action == 'register') %}
+{% set selected_role = request.form.get('role') or (role if role is defined else 'student') %}
+{% set dept_list = departments if departments is defined else ['CSE', 'ISE', 'ECE', 'ME', 'CE', 'AI & ML', 'MBA', 'MCA', 'Basic Sciences'] %}
 <section class="shell ticket-wrap">
-<form class="panel form-stack" method="post">
-<div class="eyebrow">STUDENT ACCOUNT</div>
-<h1>{{ 'Create account' if action=='register' else 'Student sign-in' }}</h1>
+<form class="panel form-stack" method="post" id="account-form" data-auth-action="{{ action }}">
+<div class="eyebrow">CAMPUS ACCOUNT</div>
+<h1>{{ 'Create account' if is_register else 'Sign in' }}</h1>
 {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+{% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
 <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-<label>Demo username<input name="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" autocomplete="username" placeholder="e.g. student_01"><small>3–32 letters, numbers, or underscores.</small></label>
-<label>Password<input type="password" name="password" required minlength="12" maxlength="128" autocomplete="{{ 'new-password' if action=='register' else 'current-password' }}"><small>Use 12–128 characters.</small></label>
-<button class="button primary">{{ 'Register' if action=='register' else 'Sign in' }}</button>
-<a class="text-link" href="{{ url_for('accounts.account',action='login' if action=='register' else 'register',next=request.args.get('next','')) }}">{{ 'Already registered? Sign in' if action=='register' else 'Create a student account' }}</a>
+
+{% if is_register %}
+<fieldset class="role-fieldset">
+<legend>I am registering as</legend>
+<div class="choice-grid role-grid" role="radiogroup" aria-label="Account role">
+<label class="choice-card">
+<input type="radio" name="role" value="student" {% if selected_role != 'faculty' %}checked{% endif %}>
+<span class="choice-body"><strong>Student</strong><small>Requires USN &amp; department</small></span>
+</label>
+<label class="choice-card">
+<input type="radio" name="role" value="faculty" {% if selected_role == 'faculty' %}checked{% endif %}>
+<span class="choice-body"><strong>Faculty</strong><small>Department &amp; Gmail only</small></span>
+</label>
+</div>
+</fieldset>
+
+<label>Full name
+<input name="full_name" required minlength="2" maxlength="80" pattern="^[^0-9]+$" title="Enter your full name without digits." autocomplete="name" value="{{ request.form.get('full_name', '') }}" placeholder="e.g. Aarav Sharma">
+<small>Letters and spaces only (no numbers).</small>
+</label>
+
+<div data-student-only {% if selected_role == 'faculty' %}hidden{% endif %}>
+<label>USN
+<input name="usn" {% if selected_role != 'faculty' %}required{% else %}disabled{% endif %} minlength="4" maxlength="20" pattern="[A-Za-z0-9]{4,20}" value="{{ request.form.get('usn', '') }}" placeholder="e.g. 4MH22CS001">
+<small>4–20 alphanumeric characters.</small>
+</label>
+</div>
+
+<label>Department
+<select name="department" required>
+<option value="">Select department</option>
+{% for dept in dept_list %}
+{% set dept_name = dept.name if dept.name is defined else dept %}
+<option value="{{ dept_name }}" {% if request.form.get('department') == dept_name %}selected{% endif %}>{{ dept_name }}</option>
+{% endfor %}
+</select>
+</label>
+
+<label>Gmail address
+<input type="email" name="email" required maxlength="120" autocomplete="email" value="{{ request.form.get('email', '') }}" placeholder="you@gmail.com">
+<small>Used for sign-in, verification, and password recovery.</small>
+</label>
+
+<div class="field-group">
+<label for="register-password">Password</label>
+<div class="password-field">
+<input id="register-password" type="password" name="password" required minlength="12" maxlength="128" autocomplete="new-password">
+<button type="button" class="pw-toggle" data-pw-toggle aria-label="Show password" aria-pressed="false">
+<span data-pw-icon="show">{{ icon('eye', 19) }}</span>
+<span data-pw-icon="hide" hidden>{{ icon('eye-off', 19) }}</span>
+</button>
+</div>
+<small>Use 12–128 characters.</small>
+</div>
+
+<p class="muted auth-note">New accounts require canteen admin approval before placing orders.</p>
+<button class="button primary" type="submit">Create account</button>
+<a class="text-link" href="{{ url_for('accounts.account', action='login', next=request.args.get('next', '')) }}">Already registered? Sign in</a>
+
+{% else %}
+<label>Gmail address, USN, or username
+<input name="identifier" required maxlength="120" autocomplete="username" value="{{ request.form.get('identifier', '') }}" placeholder="you@gmail.com or 4MH22CS001">
+</label>
+
+<div class="field-group">
+<div class="field-label-row">
+<label for="login-password">Password</label>
+<a class="text-link inline-link" href="/account/forgot-password">Forgot password?</a>
+</div>
+<div class="password-field">
+<input id="login-password" type="password" name="password" required maxlength="128" autocomplete="current-password">
+<button type="button" class="pw-toggle" data-pw-toggle aria-label="Show password" aria-pressed="false">
+<span data-pw-icon="show">{{ icon('eye', 19) }}</span>
+<span data-pw-icon="hide" hidden>{{ icon('eye-off', 19) }}</span>
+</button>
+</div>
+</div>
+
+<button class="button primary" type="submit">Sign in</button>
+<a class="text-link" href="{{ url_for('accounts.account', action='register', next=request.args.get('next', '')) }}">Create a student or faculty account</a>
+{% endif %}
 </form>
 </section>
 {% endblock %}
