@@ -11,6 +11,12 @@ Vikas H Y • 4MH24CA058 • Cloud Computing M23BCS505B • 2026–27
 
 One Flask application serves local Jinja templates, JavaScript and food photographs. SQLite stores menu prices in paise, order-time prices, inventory, pickup bookings, customer accounts and staff roles. Use fictional details. Payment is at the counter.
 
+## Admin login
+
+- **Login:** [Admin panel](https://mit-bite-canteen.onrender.com/admin/login)
+- **Username:** `canteen`
+- **Password:** The value configured as `MIT_BITE_ADMIN_PASSWORD` in Render.
+
 ## Windows PowerShell
 From the project folder, with Python 3.11 or newer installed, run:
 
