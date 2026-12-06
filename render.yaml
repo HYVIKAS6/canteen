@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: python -m flask --app run init-db && python -m flask --app run seed-demo && gunicorn --bind 0.0.0.0:$PORT --workers 2 --timeout 45 run:app
+    startCommand: python -m flask --app run init-db && python -m flask --app run seed-demo && python -m flask --app run setup-admin && gunicorn --bind 0.0.0.0:$PORT --workers 2 --timeout 45 run:app
     healthCheckPath: /menu
     envVars:
       - key: PYTHON_VERSION
@@ -13,3 +13,5 @@ services:
         generateValue: true
       - key: MIT_BITE_SECURE_COOKIE
         value: "1"
+      - key: MIT_BITE_ADMIN_PASSWORD
+        sync: false

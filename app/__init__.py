@@ -420,6 +420,99 @@ def create_app(config=None):
             audit_log(connection, 'cli', None, 'vm-operator', 'admin_password_reset_cli', 'admin', str(row['id']))
         click.echo(f'Reset password for admin {username}.')
 
+    @app.cli.command('setup-admin')
+    @click.option('--username', envvar='MIT_BITE_ADMIN_USERNAME', default='canteen', help='Admin username (defaults to canteen).')
+    @click.option('--full-name', envvar='MIT_BITE_ADMIN_FULL_NAME', default='Canteen Admin', help='Full name for the admin account.')
+    @click.option('--email', envvar='MIT_BITE_ADMIN_EMAIL', default='', help='Optional recovery email address.')
+    @click.option('--reset', is_flag=True, default=False, help='Explicitly reset the existing admin password and invalidate old sessions.')
+    def setup_admin(username, full_name, email, reset):
+        username = username.strip().lower()
+        full_name = full_name.strip() or 'Canteen Admin'
+        email = email.strip().lower()
+        password = os.environ.get('MIT_BITE_ADMIN_PASSWORD') or ''
+        reset_env = (os.environ.get('MIT_BITE_ADMIN_RESET') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+        do_reset = reset or reset_env
+
+        if not username or len(username) > 64:
+            raise click.ClickException('Admin username must be 1–64 characters.')
+        if not is_valid_full_name(full_name):
+            raise click.ClickException('Use a valid full name (2–80 letters, no digits).')
+        if email and not re.fullmatch(r'[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}', email):
+            raise click.ClickException('Provide a valid email address.')
+
+        if not password:
+            if do_reset:
+                raise click.ClickException('MIT_BITE_ADMIN_PASSWORD must be set (12–128 characters) to reset the admin password.')
+            click.echo(f'Skipping admin setup for {username}: MIT_BITE_ADMIN_PASSWORD is not set.')
+            return
+
+        if not 12 <= len(password) <= 128:
+            raise click.ClickException('MIT_BITE_ADMIN_PASSWORD must be 12–128 characters.')
+
+        connection = db()
+        action_taken = 'unchanged'
+        try:
+            with connection:
+                connection.execute('BEGIN IMMEDIATE')
+                row = connection.execute('SELECT * FROM admins WHERE lower(username)=?', (username,)).fetchone()
+                if row is None:
+                    created_at = timestamp()
+                    email_verified = 1 if email else 0
+                    admin_id = connection.execute(
+                        """
+                        INSERT INTO admins(username, password, role, full_name, email, email_verified, status, created_at)
+                        VALUES(?, ?, 'admin', ?, ?, ?, 'active', ?)
+                        """,
+                        (username, generate_password_hash(password), full_name, email, email_verified, created_at),
+                    ).lastrowid
+                    audit_log(
+                        connection,
+                        'cli',
+                        None,
+                        'server-setup',
+                        'admin_setup_created',
+                        'admin',
+                        str(admin_id),
+                        f'username={username}',
+                    )
+                    action_taken = 'created'
+                elif row['role'] != 'admin':
+                    raise click.ClickException(f'Account {username} exists with non-admin role.')
+                elif do_reset:
+                    connection.execute(
+                        "UPDATE admins SET password=?, version=version+1, status='active' WHERE id=?",
+                        (generate_password_hash(password), row['id']),
+                    )
+                    if email:
+                        connection.execute(
+                            'UPDATE admins SET email=?, email_verified=1 WHERE id=?',
+                            (email, row['id']),
+                        )
+                    connection.execute(
+                        "UPDATE auth_tokens SET used_at=? WHERE user_type='admin' AND user_id=? AND used_at IS NULL",
+                        (timestamp(), row['id']),
+                    )
+                    audit_log(
+                        connection,
+                        'cli',
+                        None,
+                        'server-setup',
+                        'admin_setup_reset',
+                        'admin',
+                        str(row['id']),
+                        f'username={username}',
+                    )
+                    action_taken = 'reset'
+        except sqlite3.IntegrityError as error:
+            raise click.ClickException('That username or email already exists on another account.') from error
+
+        if action_taken == 'created':
+            click.echo(f'Created admin account {username}.')
+        elif action_taken == 'reset':
+            click.echo(f'Reset password and invalidated old sessions for admin {username}.')
+        else:
+            click.echo(f'Admin account {username} already exists; keeping existing password.')
+
     from .student import student, seed_demo
     from .admin import admin
     from .accounts import accounts
