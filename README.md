@@ -4,7 +4,7 @@
 Cloud-Based College Canteen Pre-Ordering • Maharaja Institute of Technology Mysore  
 Vikas H Y • 4MH24CA058 • Cloud Computing M23BCS505B • 2026–27
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/HYVIKAS6/canteen)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/HYVIKAS6/canteen)[Live Demo — MIT BITE](https://mit-bite-canteen.onrender.com)
 
 - **Live Demo URL (after Render deploy):** `https://<your-render-service>.onrender.com` *(Click **Deploy to Render** above to launch this repository live using [render.yaml](render.yaml), then replace this placeholder with your active `.onrender.com` URL and create your staff account via `flask --app run create-admin canteen`.)*
 - **Local Preview URL:** `http://127.0.0.1:5000/` (Student) · `http://127.0.0.1:5000/admin` (Staff)
