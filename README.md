@@ -4,9 +4,9 @@
 Cloud-Based College Canteen Pre-Ordering • Maharaja Institute of Technology Mysore  
 Vikas H Y • 4MH24CA058 • Cloud Computing M23BCS505B • 2026–27
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/HYVIKAS6/canteen)[Live Demo — MIT BITE](https://mit-bite-canteen.onrender.com)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/HYVIKAS6/canteen)
 
-- **Live Demo URL (after Render deploy):** `https://<your-render-service>.onrender.com` *(Click **Deploy to Render** above to launch this repository live using [render.yaml](render.yaml), then replace this placeholder with your active `.onrender.com` URL and create your staff account via `flask --app run create-admin canteen`.)*
+- **Live Demo URL:** [https://mit-bite-canteen.onrender.com](https://mit-bite-canteen.onrender.com) *(Deployed via [render.yaml](render.yaml). On Render Free, set `MIT_BITE_ADMIN_PASSWORD` privately in Render’s **Environment** settings so `flask --app run setup-admin` creates the `canteen` admin after `init-db`; set `MIT_BITE_ADMIN_RESET=1` for a one-time password reset and session invalidation, then remove it.)*
 - **Local Preview URL:** `http://127.0.0.1:5000/` (Student) · `http://127.0.0.1:5000/admin` (Staff)
 
 One Flask application serves local Jinja templates, JavaScript and food photographs. SQLite stores menu prices in paise, order-time prices, inventory, pickup bookings, customer accounts and staff roles. Use fictional details. Payment is at the counter.

@@ -496,3 +496,100 @@ class OrderingTests(unittest.TestCase):
                     self.assertTrue({'portion', 'serving_start', 'serving_end'}.issubset(cols))
                     slot_cols = {r[1] for r in db().execute('PRAGMA table_info(pickup_slots)').fetchall()}
                     self.assertIn('capacity', slot_cols)
+
+    def test_server_admin_setup_command_and_one_time_reset(self):
+        from pathlib import Path
+        from app import ROOT
+
+        # Fresh instance: init-db + setup-admin without MIT_BITE_ADMIN_PASSWORD skips cleanly
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as fresh_dir:
+            with patch.dict(os.environ, {'MIT_BITE_INSTANCE': fresh_dir, 'MIT_BITE_SECRET': secrets.token_hex(32)}, clear=False):
+                os.environ.pop('MIT_BITE_ADMIN_PASSWORD', None)
+                os.environ.pop('MIT_BITE_ADMIN_RESET', None)
+                fresh_app = create_app({'TESTING': True})
+                runner = fresh_app.test_cli_runner()
+                self.assertEqual(runner.invoke(args=['init-db']).exit_code, 0)
+                skip_res = runner.invoke(args=['setup-admin'])
+                self.assertEqual(skip_res.exit_code, 0, skip_res.output)
+                self.assertIn('Skipping admin setup', skip_res.output)
+
+                # Too-short password is rejected without leaking the secret
+                short_pw = 'shortpw123'
+                with patch.dict(os.environ, {'MIT_BITE_ADMIN_PASSWORD': short_pw}):
+                    bad_res = runner.invoke(args=['setup-admin'])
+                    self.assertNotEqual(bad_res.exit_code, 0)
+                    self.assertNotIn(short_pw, bad_res.output)
+
+                # Valid password creates 'canteen' admin with hashed password and no secret in logs
+                first_pw = 'RenderCanteenPass#2026'
+                with patch.dict(os.environ, {'MIT_BITE_ADMIN_PASSWORD': first_pw}):
+                    create_res = runner.invoke(args=['setup-admin'])
+                    self.assertEqual(create_res.exit_code, 0, create_res.output)
+                    self.assertIn('Created admin account canteen', create_res.output)
+                    self.assertNotIn(first_pw, create_res.output)
+
+                with fresh_app.app_context():
+                    admin_row = db().execute("SELECT * FROM admins WHERE username='canteen'").fetchone()
+                    self.assertIsNotNone(admin_row)
+                    self.assertEqual(admin_row['role'], 'admin')
+                    self.assertEqual(admin_row['status'], 'active')
+                    self.assertNotEqual(admin_row['password'], first_pw)
+                    self.assertTrue(admin_row['password'].startswith(('scrypt:', 'pbkdf2:')))
+                    audits = db().execute('SELECT details FROM audit_logs').fetchall()
+                    self.assertTrue(all(first_pw not in r['details'] for r in audits))
+
+                # Sign in as canteen admin
+                canteen_client = fresh_app.test_client()
+                canteen_client.get('/admin/login')
+                with canteen_client.session_transaction() as sess:
+                    csrf_tok = sess['csrf']
+                login_res = canteen_client.post('/admin/login', data={'csrf': csrf_tok, 'username': 'canteen', 'password': first_pw})
+                self.assertEqual(login_res.status_code, 302)
+                self.assertEqual(canteen_client.get('/admin/accounts').status_code, 200)
+
+                # Re-running setup-admin without reset keeps existing password and keeps session alive
+                other_pw = 'IgnoredOverwritePass#99'
+                with patch.dict(os.environ, {'MIT_BITE_ADMIN_PASSWORD': other_pw}):
+                    noop_res = runner.invoke(args=['setup-admin'])
+                    self.assertEqual(noop_res.exit_code, 0, noop_res.output)
+                    self.assertIn('already exists', noop_res.output)
+                    self.assertNotIn(other_pw, noop_res.output)
+                self.assertEqual(canteen_client.get('/admin/accounts').status_code, 200)
+
+                # Reset flag without password fails closed
+                with patch.dict(os.environ, {'MIT_BITE_ADMIN_RESET': '1'}):
+                    os.environ.pop('MIT_BITE_ADMIN_PASSWORD', None)
+                    missing_reset_pw = runner.invoke(args=['setup-admin'])
+                    self.assertNotEqual(missing_reset_pw.exit_code, 0)
+
+                # Explicit one-time reset via MIT_BITE_ADMIN_RESET=1 updates password and invalidates old session
+                second_pw = 'RotatedRenderAdmin#2026'
+                with patch.dict(os.environ, {'MIT_BITE_ADMIN_PASSWORD': second_pw, 'MIT_BITE_ADMIN_RESET': '1'}):
+                    reset_res = runner.invoke(args=['setup-admin'])
+                    self.assertEqual(reset_res.exit_code, 0, reset_res.output)
+                    self.assertIn('Reset password and invalidated old sessions', reset_res.output)
+                    self.assertNotIn(second_pw, reset_res.output)
+
+                # Old session is invalidated immediately
+                self.assertEqual(canteen_client.get('/admin/accounts').status_code, 302)
+
+                # Old password fails; new password succeeds
+                fresh_client = fresh_app.test_client()
+                fresh_client.get('/admin/login')
+                with fresh_client.session_transaction() as sess:
+                    csrf2 = sess['csrf']
+                self.assertEqual(fresh_client.post('/admin/login', data={'csrf': csrf2, 'username': 'canteen', 'password': first_pw}).status_code, 401)
+                self.assertEqual(fresh_client.post('/admin/login', data={'csrf': csrf2, 'username': 'canteen', 'password': second_pw}).status_code, 302)
+
+                with fresh_app.app_context():
+                    audits = db().execute('SELECT details FROM audit_logs').fetchall()
+                    self.assertTrue(all(second_pw not in r['details'] for r in audits))
+
+        # Render deployment files wire setup-admin after init-db without hardcoded secrets
+        render_text = (ROOT / 'render.yaml').read_text(encoding='utf-8')
+        procfile_text = (ROOT / 'Procfile').read_text(encoding='utf-8')
+        self.assertIn('init-db', render_text)
+        self.assertIn('setup-admin', render_text)
+        self.assertIn('MIT_BITE_ADMIN_PASSWORD', render_text)
+        self.assertIn('sync: false', render_text)
+        self.assertIn('setup-admin', procfile_text)
