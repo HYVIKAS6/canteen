@@ -1,24 +1,113 @@
 {% extends 'admin_base.html' %}
-{% block title %}Kitchen board • MIT BITE{% endblock %}
+{% block title %}Kitchen Queue • MIT BITE{% endblock %}
 {% block content %}
-<header class="admin-heading"><div><div class="eyebrow">KITCHEN OPERATIONS</div><h1>Kitchen board</h1><p>Orders are sorted by pickup time. The board refreshes every 15 seconds.</p></div><a class="button secondary" href="/admin/kitchen">Refresh</a></header>
-<p class="muted" id="poll-error" hidden>Couldn’t refresh. Retrying shortly.</p>
-<form class="filter-row" method="get"><label>Find pickup token<input name="token" value="{{ request.args.get('token','') }}" placeholder="MIT-0005"></label><button class="button secondary">Search</button></form>
-<div class="kanban" id="kitchen-board" data-kitchen="{{ url_for('admin.kitchen') }}" tabindex="0" aria-label="Kitchen order columns">
-{% for stage, cards in board.items() %}
-<section class="kanban-column"><h2>{{ 'New Orders' if stage=='Placed' else stage }} <span>{{ cards|length }}</span></h2>
-{% for order, waiting, overdue in cards %}
-<article class="kitchen-card">
-<div class="kitchen-title"><h3>{{ order.token }}</h3>{% if overdue %}<span class="status-pill state-rejected">Overdue</span>{% endif %}</div>
-<p>{{ order.guest }}{% if order.demo %} · Seeded demo{% endif %}</p><p class="kitchen-items">{{ order.summary }}</p>
-{% if order.notes %}<p class="muted">Note: {{ order.notes }}</p>{% endif %}
-<dl class="board-details"><div><dt>Ordered</dt><dd>{{ order.created|pickup }}</dd></div><div><dt>Pickup</dt><dd>{{ order.slot|pickup }}</dd></div><div><dt>Elapsed</dt><dd>{{ waiting }} min</dd></div><div><dt>Total</dt><dd>{{ order.total|money }}</dd></div></dl>
-{% if order.status in transitions %}<form method="post" action="{{ url_for('admin.change_status',order_id=order.id) }}" class="kitchen-actions"><input name="csrf" type="hidden" value="{{ csrf_token() }}">
-{% for target in transitions[order.status] %}<button type="submit" name="status" value="{{ target }}" class="button {{ 'secondary' if target in ('Cancelled','Rejected') else 'primary' }}">{{ {'Accepted':'Accept','Preparing':'Start preparing','Ready':'Mark ready','Collected':'Mark collected','Cancelled':'Cancel','Rejected':'Reject'}[target] }}</button>{% endfor %}
-</form>{% endif %}
-</article>
-{% else %}<p class="empty">No orders</p>{% endfor %}
-</section>
-{% endfor %}
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">KITCHEN OPERATIONS</div>
+    <h1>Kitchen Queue</h1>
+    <p>Orders grouped by pickup window in IST. Auto-refreshes every 8 seconds while active.</p>
+  </div>
+  <div class="kitchen-date-pills">
+    <a class="button {{ 'primary' if selected_date == today_date else 'secondary' }}" href="{{ url_for('admin.kitchen', date=today_date, status=selected_status, token=token_query) }}">Today</a>
+    <a class="button {{ 'primary' if selected_date == tomorrow_date else 'secondary' }}" href="{{ url_for('admin.kitchen', date=tomorrow_date, status=selected_status, token=token_query) }}">Tomorrow</a>
+  </div>
+</header>
+
+<form class="panel kitchen-filters" id="kitchen-filters" method="get" action="{{ url_for('admin.kitchen') }}">
+  <label>Date
+    <input type="date" name="date" id="kitchen-date" value="{{ selected_date }}">
+  </label>
+  <label>Status
+    <select name="status" id="kitchen-status">
+      <option value="active" {% if selected_status == 'active' %}selected{% endif %}>All active</option>
+      <option value="Placed" {% if selected_status == 'Placed' %}selected{% endif %}>Placed</option>
+      <option value="Preparing" {% if selected_status == 'Preparing' %}selected{% endif %}>Preparing</option>
+      <option value="Ready" {% if selected_status == 'Ready' %}selected{% endif %}>Ready</option>
+      <option value="Collected" {% if selected_status == 'Collected' %}selected{% endif %}>Collected</option>
+      <option value="all" {% if selected_status == 'all' %}selected{% endif %}>All</option>
+    </select>
+  </label>
+  <label class="kitchen-token-field">Find pickup token
+    <input type="search" name="token" id="kitchen-token" value="{{ token_query }}" placeholder="MIT-0005" maxlength="40">
+  </label>
+  <div class="kitchen-filter-actions">
+    <button type="submit" class="button secondary">Search</button>
+    {% if token_query or selected_status != 'active' or selected_date != today_date %}
+    <a class="button secondary" href="{{ url_for('admin.kitchen') }}">Reset</a>
+    {% endif %}
+  </div>
+</form>
+
+<div class="panel kitchen-status-bar">
+  <div class="kitchen-counts" id="kitchen-counts" aria-label="Order status summary">
+    <span class="status-summary-pill state-placed">Placed <strong data-count="Placed">{{ counts.get('Placed', 0) }}</strong></span>
+    <span class="status-summary-pill state-preparing">Preparing <strong data-count="Preparing">{{ counts.get('Preparing', 0) }}</strong></span>
+    <span class="status-summary-pill state-ready">Ready <strong data-count="Ready">{{ counts.get('Ready', 0) }}</strong></span>
+    <span class="status-summary-pill state-collected">Collected <strong data-count="Collected">{{ counts.get('Collected', 0) }}</strong></span>
+  </div>
+  <div class="kitchen-refresh-meta">
+    <span class="muted">Last refreshed: <strong id="kitchen-refreshed">{{ refreshed_at }}</strong></span>
+    <button type="button" class="button secondary button-sm" id="kitchen-refresh-btn">Refresh now</button>
+  </div>
+</div>
+
+<p class="form-error admin-section" id="poll-error" role="status" hidden>Couldn’t refresh live queue. Retrying shortly.</p>
+
+<div class="kitchen-board" id="kitchen-board" data-api="/api/admin/kitchen" data-kitchen="{{ url_for('admin.kitchen') }}" tabindex="0" aria-label="Kitchen order windows">
+  {% if windows %}
+    {% for window in windows %}
+    <section class="window-group{% if window.is_overdue %} is-overdue{% elif window.is_due_soon %} is-due-soon{% endif %}" data-slot="{{ window.slot }}">
+      <header class="window-header">
+        <div class="window-heading">
+          <h2>{{ window.slot_label }}</h2>
+          <span class="window-count">{{ window.orders|length }} {{ 'order' if window.orders|length == 1 else 'orders' }}</span>
+        </div>
+        <div class="window-badges">
+          {% if window.is_overdue %}<span class="status-pill state-rejected">Overdue</span>{% endif %}
+          {% if window.is_due_soon %}<span class="status-pill due-soon">Due soon</span>{% endif %}
+        </div>
+      </header>
+      <div class="window-grid">
+        {% for order in window.orders %}
+        <article class="kitchen-card{% if order.overdue %} card-overdue{% elif order.due_soon %} card-due-soon{% endif %}" data-order-id="{{ order.id }}">
+          <div class="kitchen-title">
+            <h3>{{ order.token }}</h3>
+            <div class="kitchen-badges">
+              <span class="status-pill state-{{ order.status|lower }}">{{ labels.get(order.status, order.status) }}</span>
+              {% if order.overdue %}<span class="status-pill state-rejected">Overdue</span>
+              {% elif order.due_soon %}<span class="status-pill due-soon">Due soon</span>{% endif %}
+            </div>
+          </div>
+          <p class="kitchen-guest">{{ order.guest }} · <span class="muted">{{ order.usn }}</span>{% if order.demo %} <small class="demo-tag">Seeded demo</small>{% endif %}</p>
+          <p class="kitchen-items">{{ order.summary }}</p>
+          {% if order.notes %}<p class="kitchen-note">Note: {{ order.notes }}</p>{% endif %}
+          <dl class="board-details">
+            <div><dt>Pickup (IST)</dt><dd>{{ order.slot_label }}</dd></div>
+            <div><dt>Elapsed</dt><dd>{{ order.waiting }} min</dd></div>
+            <div><dt>Total</dt><dd>{{ order.total_label }}</dd></div>
+          </dl>
+          {% if order.transitions %}
+          <form method="post" action="{{ url_for('admin.change_status', order_id=order.id) }}" class="kitchen-actions">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="date" value="{{ selected_date }}">
+            <input type="hidden" name="filter_status" value="{{ selected_status }}">
+            <input type="hidden" name="token_filter" value="{{ token_query }}">
+            {% if order.next_status %}
+            <button type="submit" name="status" value="{{ order.next_status }}" class="button primary">{{ order.next_label }}</button>
+            {% endif %}
+            {% set action_labels = {'Accepted':'Accept','Preparing':'Start preparing','Ready':'Mark ready','Collected':'Mark collected','Cancelled':'Cancel','Rejected':'Reject'} %}
+            {% for target in order.transitions if target != order.next_status %}
+            <button type="submit" name="status" value="{{ target }}" class="button secondary button-subtle">{{ action_labels.get(target, target) }}</button>
+            {% endfor %}
+          </form>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+  {% else %}
+    <p class="empty">No orders match the current filter.</p>
+  {% endif %}
 </div>
 {% endblock %}

@@ -1,16 +1,137 @@
 {% extends 'admin_base.html' %}
-{% from 'admin_parts.html' import popular_list,slot_table %}
+{% from 'admin_parts.html' import popular_list, slot_table %}
 {% block title %}Reports • MIT BITE{% endblock %}
 {% block content %}
-<header class="admin-heading"><div><h1>Reports</h1><p>Order activity from SQLite. Aggregate lists include seeded demo orders.</p></div><a class="button secondary" href="/admin/reports.csv">Download daily CSV</a></header>
-<section class="panel admin-section"><h2>Daily order totals</h2>
-{% if daily %}<div class="table-scroll"><table><thead><tr><th>Date (IST)</th><th>Source</th><th>Orders</th><th>Collected value</th></tr></thead><tbody>
-{% for row in daily %}<tr><td>{{ row.day }}</td><td>{{ 'Seeded demo' if row.demo else 'Portal submission' }}</td><td>{{ row.orders }}</td><td>{{ row.value|money }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty">No orders recorded yet.</p>{% endif %}
+<div id="analytics-root" {% if analytics is defined %}data-analytics="{{ analytics|tojson|forceescape }}"{% endif %} data-analytics-api="/api/admin/analytics">
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">ANALYTICS &amp; EXPORTS</div>
+    <h1>Reports</h1>
+    <p>Order activity from SQLite · <span class="range-badge" data-analytics-range-label>{{ analytics.range_label if analytics is defined else 'Today' }}</span></p>
+  </div>
+  <a class="button secondary" href="/admin/reports.csv">Download daily CSV</a>
+</header>
+
+<section class="panel admin-section analytics-toolbar">
+  <form id="analytics-filter-form" class="analytics-filter-form" method="get" action="{{ url_for('admin.reports') }}">
+    <div class="range-presets" role="group" aria-label="Quick date ranges">
+      {% set current_range = analytics.range if analytics is defined else 'today' %}
+      {% for key, label in [('today', 'Today'), ('7d', 'Last 7 days'), ('30d', 'Last 30 days')] %}
+      <a class="button {{ 'primary' if current_range == key else 'secondary' }} button-sm" data-range-preset="{{ key }}" href="{{ url_for('admin.reports', range=key) }}">{{ label }}</a>
+      {% endfor %}
+    </div>
+    <div class="range-custom">
+      <input type="hidden" name="range" id="analytics-range-input" value="{{ current_range }}">
+      <label>From <input type="date" name="start" id="analytics-start" value="{{ analytics.start_date if analytics is defined else '' }}"></label>
+      <label>To <input type="date" name="end" id="analytics-end" value="{{ analytics.end_date if analytics is defined else '' }}"></label>
+      <button type="submit" class="button secondary button-sm">Apply custom</button>
+    </div>
+  </form>
 </section>
-<div class="admin-grid">
-<section class="panel"><h2>Food popularity</h2>{{ popular_list(popular) }}</section>
-<section class="panel"><h2>Peak ordering hours</h2>{% if hours %}<ul class="data-list">{% for row in hours %}<li><span>{{ row.hour }}:00 IST</span><strong>{{ row['count'] }} orders</strong></li>{% endfor %}</ul>{% else %}<p class="empty">No orders recorded yet.</p>{% endif %}</section>
-<section class="panel"><h2>Status distribution</h2>{% if statuses %}<ul class="data-list">{% for row in statuses %}<li><span>{{ labels.get(row.status,row.status) }}</span><strong>{{ row['count'] }}</strong></li>{% endfor %}</ul>{% else %}<p class="empty">No orders recorded yet.</p>{% endif %}</section>
-<section class="panel"><h2>Today’s pickup slots</h2>{{ slot_table(slots,config) }}</section>
+
+<div class="admin-grid admin-section">
+  <section class="panel chart-card">
+    <div class="panel-heading"><h2>Orders by Pickup Window</h2></div>
+    <div class="chart-box" data-chart="windows" role="img" aria-label="Orders by pickup window bar chart"></div>
+    <div class="table-scroll">
+      <table data-chart-table="windows">
+        <thead><tr><th>Pickup window (IST)</th><th>Orders</th><th>Collected value</th></tr></thead>
+        <tbody>
+          {% if analytics is defined %}
+            {% for row in analytics.by_window %}
+            <tr><td>{{ row.label }}</td><td>{{ row.orders }}</td><td>{{ row.value_label }}</td></tr>
+            {% else %}
+            <tr><td colspan="3" class="muted">No orders in this range.</td></tr>
+            {% endfor %}
+          {% else %}
+            <tr><td colspan="3" class="muted">Loading window summary…</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel chart-card">
+    <div class="panel-heading"><h2>Most-Ordered Items</h2></div>
+    <div class="chart-box" data-chart="items" role="img" aria-label="Most-ordered items horizontal bar chart"></div>
+    <div class="table-scroll">
+      <table data-chart-table="items">
+        <thead><tr><th>Item</th><th>Category</th><th>Portions</th><th>Value</th></tr></thead>
+        <tbody>
+          {% if analytics is defined %}
+            {% for row in analytics.top_items %}
+            <tr><td>{{ row.name }}</td><td>{{ row.category }}</td><td>{{ row.portions }}</td><td>{{ row.value_label }}</td></tr>
+            {% else %}
+            <tr><td colspan="4" class="muted">No ordered items in this range.</td></tr>
+            {% endfor %}
+          {% else %}
+            <tr><td colspan="4" class="muted">Loading item summary…</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
+
+<section class="panel admin-section">
+  <h2>Daily order totals</h2>
+  {% if daily %}
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Date (IST)</th><th>Source</th><th>Orders</th><th>Collected value</th></tr></thead>
+      <tbody>
+        {% for row in daily %}
+        <tr>
+          <td>{{ row.day }}</td>
+          <td>{{ 'Seeded demo' if row.demo else 'Portal submission' }}</td>
+          <td>{{ row.orders }}</td>
+          <td>{{ row.value|money }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No orders recorded yet.</p>
+  {% endif %}
+</section>
+
+<div class="admin-grid">
+  <section class="panel">
+    <h2>Food popularity (all collected)</h2>
+    {{ popular_list(popular) }}
+  </section>
+  <section class="panel">
+    <h2>Peak ordering hours</h2>
+    {% if hours %}
+    <ul class="data-list">
+      {% for row in hours %}
+      <li><span>{{ row.hour }}:00 IST</span><strong>{{ row['count'] }} orders</strong></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">No orders recorded yet.</p>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Status distribution</h2>
+    {% if statuses %}
+    <ul class="data-list">
+      {% for row in statuses %}
+      <li><span>{{ labels.get(row.status, row.status) }}</span><strong>{{ row['count'] }}</strong></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">No orders recorded yet.</p>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Today’s pickup slots</h2>
+    {{ slot_table(slots, config) }}
+  </section>
+</div>
+</div>
+{% endblock %}
+{% block admin_scripts %}
+<script defer src="{{ url_for('static', filename='js/charts.js') }}"></script>
 {% endblock %}

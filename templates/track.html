@@ -3,12 +3,39 @@
 {% block content %}
 <section class="shell ticket-wrap">
 <article class="panel tracking" data-track="{{ url_for('student.status',reference=order.reference) }}">
-<div class="eyebrow">PICKUP TRACKING</div><h1>{{ order.token }}</h1><p>{{ icon('clock',18) }} {{ order.slot|pickup }} IST</p>
-<p class="notice" id="track-status" aria-live="polite">{{ labels.get(order.status,order.status) }}</p>
-<p id="poll-error" class="muted" hidden>Couldn’t refresh. Retrying shortly.</p>
+<div class="track-top">
+<div>
+<div class="eyebrow">PICKUP TRACKING</div>
+<h1>{{ order.token }}</h1>
+<p class="track-slot">{{ icon('clock',18) }} {{ order.slot|pickup }} IST</p>
+</div>
+<span class="status-pill state-{{ order.status|lower }}" id="track-status" aria-live="polite">{{ labels.get(order.status,order.status) }}</span>
+</div>
+<div class="track-refresh-bar">
+<span id="track-refreshed" class="muted">Last refreshed: just now</span>
+<button type="button" class="button secondary btn-sm" id="track-refresh-btn">{{ icon('refresh',16) }} Refresh now</button>
+</div>
+<p id="poll-error" class="form-error" role="status" hidden>Couldn’t refresh right now. Retrying shortly.</p>
 <ol class="timeline">
 {% set completed=history|map(attribute='status')|list %}
-{% for stage in stages+terminal %}<li data-stage="{{ stage }}" class="{{ 'done' if stage in completed else '' }}" {% if stage in terminal and stage not in completed %}hidden{% endif %}><span>{{ labels.get(stage,stage) }}</span><time>{% for entry in history if entry.status==stage %}{{ entry.created|pickup }}{% endfor %}</time></li>{% endfor %}
-</ol><a class="text-link" href="{{ url_for('student.receipt',reference=order.reference) }}">← View pickup pass</a>
-</article></section>
+{% for stage in stages+terminal %}
+{% set is_done = stage in completed %}
+{% set is_current = stage == order.status %}
+<li data-stage="{{ stage }}" class="{{ 'done' if is_done else '' }}{{ ' current' if is_current else '' }}{{ ' terminal' if stage in terminal else '' }}" {% if stage in terminal and not is_done %}hidden{% endif %}>
+<span class="timeline-label">{{ labels.get(stage,stage) }}</span>
+<time>{% for entry in history if entry.status==stage %}{{ entry.created|pickup }}{% endfor %}</time>
+</li>
+{% endfor %}
+</ol>
+<div class="track-footer">
+<a class="text-link" href="{{ url_for('student.receipt',reference=order.reference) }}">← View pickup pass</a>
+{% if order.status == 'Placed' %}
+<form class="inline-form" method="post" action="/order/{{ order.reference }}/cancel" data-confirm="Cancel order {{ order.token }}? Your items will be returned to canteen stock.">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<button type="submit" class="button danger-outline">Cancel order</button>
+</form>
+{% endif %}
+</div>
+</article>
+</section>
 {% endblock %}

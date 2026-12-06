@@ -1,8 +1,35 @@
-{% macro status_badge(status) %}<span class="status-pill state-{{ status|lower }}">{{ labels.get(status,status) }}</span>{% endmacro %}
+{% macro status_badge(status) %}<span class="status-pill state-{{ status|lower }}">{{ labels.get(status, status) }}</span>{% endmacro %}
+
 {% macro slot_table(slots, config) %}
-{% if slots %}<div class="table-scroll"><table><thead><tr><th>Pickup (IST)</th><th>Booked</th><th>Availability</th></tr></thead>
-<tbody>{% for slot in slots %}<tr><td>{{ slot.starts|pickup }}</td><td>{{ slot.used }} / {{ config.capacity }}</td><td>{{ 'Closed' if slot.closed else ('Full' if slot.used >= config.capacity else 'Open') }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty">No booked or manually closed slots today.</p>{% endif %}
+{% if slots %}
+<div class="table-scroll">
+  <table>
+    <thead><tr><th>Pickup (IST)</th><th>Booked</th><th>Availability</th></tr></thead>
+    <tbody>
+      {% for slot in slots %}
+      {% set slot_cap = slot['custom_capacity'] if ((slot is mapping and 'custom_capacity' in slot) or (slot.keys is defined and 'custom_capacity' in slot.keys())) and slot['custom_capacity'] is not none else config.capacity %}
+      <tr>
+        <td>{{ slot.starts|pickup }}</td>
+        <td>{{ slot.used }} / {{ slot_cap }}</td>
+        <td>{{ 'Closed' if slot.closed else ('Full' if slot.used >= slot_cap else 'Open') }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="empty">No booked or manually closed slots today.</p>
+{% endif %}
 {% endmacro %}
+
 {% macro popular_list(popular) %}
-{% if popular %}<ul class="data-list">{% for row in popular %}<li><span>{{ row.name }}</span><strong>{{ row.portions }} portions</strong></li>{% endfor %}</ul>{% else %}<p class="empty">No collected orders yet.</p>{% endif %}
+{% if popular %}
+<ul class="data-list">
+  {% for row in popular %}
+  <li><span>{{ row.name }}</span><strong>{{ row.portions }} portions</strong></li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">No collected orders yet.</p>
+{% endif %}
 {% endmacro %}

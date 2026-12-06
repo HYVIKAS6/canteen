@@ -2,28 +2,61 @@
 {% from 'admin_parts.html' import slot_table %}
 {% block title %}Settings • MIT BITE{% endblock %}
 {% block content %}
-<header class="admin-heading"><div><h1>Settings</h1><p>Manage canteen hours, pickup capacity and account security.</p></div></header>
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">SYSTEM CONFIGURATION</div>
+    <h1>Settings</h1>
+    <p>Manage canteen hours, pickup capacity, and account security.</p>
+  </div>
+  <a class="button secondary" href="{{ url_for('admin.capacity') }}">Manage slot capacity</a>
+</header>
 <div class="admin-grid settings-grid">
-<form class="panel form-stack" method="post"><h2>Ordering hours</h2><input type="hidden" name="csrf" value="{{ csrf_token() }}">
-<label>Canteen name<input required maxlength="80" name="name" value="{{ config.name }}"></label>
-<div class="form-grid">
-<label>Opens (IST)<input type="time" name="opens" value="{{ config.opens }}" required></label>
-<label>Closes (IST)<input type="time" name="closes" value="{{ config.closes }}" required></label>
-<label>Slot duration (min)<input type="number" name="duration" min="5" max="120" value="{{ config.duration }}" required></label>
-<label>Orders per slot<input type="number" name="capacity" min="1" max="100" value="{{ config.capacity }}" required></label>
-<label>Minimum preparation (min)<input type="number" name="prep" min="1" max="120" value="{{ config.prep }}" required></label>
-</div><label class="check"><input type="checkbox" name="paused" {% if config.paused %}checked{% endif %}>Pause new orders</label>
-<button type="submit" class="button primary">Save ordering settings</button></form>
-<section class="panel form-stack"><h2>Today’s pickup schedule</h2>{{ slot_table(slots,config) }}
-<form class="form-stack" action="/admin/slots" method="post"><h3>Close or reopen a slot</h3>
-<input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="date" value="{{ date }}">
-<div class="form-grid"><label>Slot time (IST)<input type="time" name="time" required></label><label>Action<select name="closed"><option value="1">Close slot</option><option value="0">Reopen slot</option></select></label></div>
-<button type="submit" class="button secondary">Update slot</button>
-</form><a class="text-link" href="/admin/kitchen">View scheduled orders →</a></section>
-<form class="panel form-stack" action="/admin/password" method="post"><h2>Change password</h2><input type="hidden" name="csrf" value="{{ csrf_token() }}">
-<label>Current password<input name="old" type="password" required autocomplete="current-password" maxlength="128"></label>
-<label>New password<input name="new" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
-<button type="submit" class="button secondary">Change password</button>
-<p class="muted">Add demo records from the server using the <code>seed-demo</code> command.</p>
-</form></div>
+  <form class="panel form-stack" method="post">
+    <h2>Ordering hours</h2>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Canteen name<input required maxlength="80" name="name" value="{{ config.name }}"></label>
+    <div class="form-grid">
+      <label>Opens (IST)<input type="time" name="opens" value="{{ config.opens }}" required></label>
+      <label>Closes (IST)<input type="time" name="closes" value="{{ config.closes }}" required></label>
+      <label>Slot duration (min)<input type="number" name="duration" min="5" max="120" value="{{ config.duration }}" required></label>
+      <label>Orders per slot<input type="number" name="capacity" min="1" max="100" value="{{ config.capacity }}" required></label>
+      <label>Minimum preparation (min)<input type="number" name="prep" min="1" max="120" value="{{ config.prep }}" required></label>
+    </div>
+    <label class="check"><input type="checkbox" name="paused" {% if config.paused %}checked{% endif %}>Pause new orders</label>
+    <button type="submit" class="button primary">Save ordering settings</button>
+  </form>
+
+  <section class="panel form-stack">
+    <h2>Today’s pickup schedule</h2>
+    {{ slot_table(slots, config) }}
+    <form class="form-stack" action="{{ url_for('admin.close_slot') }}" method="post">
+      <h3>Close or reopen a slot</h3>
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="date" value="{{ date }}">
+      <div class="form-grid">
+        <label>Slot time (IST)<input type="time" name="time" required></label>
+        <label>Action
+          <select name="closed">
+            <option value="1">Close slot</option>
+            <option value="0">Reopen slot</option>
+          </select>
+        </label>
+      </div>
+      <button type="submit" class="button secondary">Update slot</button>
+    </form>
+    <div class="row-actions">
+      <a class="text-link" href="{{ url_for('admin.capacity') }}">Full 15-min capacity grid →</a>
+      <a class="text-link" href="{{ url_for('admin.kitchen') }}">View scheduled orders →</a>
+    </div>
+  </section>
+
+  <form class="panel form-stack" action="{{ url_for('admin.password_change') }}" method="post">
+    <h2>Change password</h2>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Current password<input name="old" type="password" required autocomplete="current-password" maxlength="128"></label>
+    <label>New password<input name="new" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+    <button type="submit" class="button secondary">Change password</button>
+    <p class="muted">Add demo records from the server using the <code>seed-demo</code> command.</p>
+  </form>
+</div>
 {% endblock %}

@@ -1,8 +1,13 @@
 # MIT BITE
 **Skip the queue. Grab your bite.**
 
-Cloud-Based College Canteen Pre-Ordering • Maharaja Institute of Technology Mysore
+Cloud-Based College Canteen Pre-Ordering • Maharaja Institute of Technology Mysore  
 Vikas H Y • 4MH24CA058 • Cloud Computing M23BCS505B • 2026–27
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/HYVIKAS6/canteen)
+
+- **Live Demo URL (after Render deploy):** `https://<your-render-service>.onrender.com` *(Click **Deploy to Render** above to launch this repository live using [render.yaml](render.yaml), then replace this placeholder with your active `.onrender.com` URL and create your staff account via `flask --app run create-admin canteen`.)*
+- **Local Preview URL:** `http://127.0.0.1:5000/` (Student) · `http://127.0.0.1:5000/admin` (Staff)
 
 One Flask application serves local Jinja templates, JavaScript and food photographs. SQLite stores menu prices in paise, order-time prices, inventory, pickup bookings, customer accounts and staff roles. Use fictional details. Payment is at the counter.
 
@@ -83,3 +88,24 @@ flowchart LR
 ```
 
 For the optional Chromium test, install Playwright in a test environment containing the application dependencies. Run `python -m pip install playwright`, `python -m playwright install chromium`, then `python tests/browser_flow.py`. The test starts its own temporary Flask server, signs in using isolated browser contexts and restarts the server before reopening the ticket. Set BITE_TEST_OUTPUT to a directory to retain screenshots. BITE_TEST_CHROMIUM can select an existing Chromium executable.
+
+## API and route reference
+
+All state-changing endpoints (`POST`) require a valid CSRF token (`X-CSRF-Token` header for JSON calls or `csrf` form field), enforce `HttpOnly` + `SameSite=Lax` session cookies (`Secure` when `MIT_BITE_SECURE_COOKIE=1`), and never trust client-supplied prices or totals.
+
+| Route | Method | Allowed Roles | Request Fields | Response Fields / Behavior |
+| --- | --- | --- | --- | --- |
+| `/api/slots` | `GET` | Public / Customer | Query: `prep` (0–120), `items` (CSV menu IDs) | `slots`, `timeline` (`available`, `filling`, `full`, `closed`), `window_compatible`, `conflicts`, `recommended_slot`, `prep` |
+| `/api/orders` | `POST` | Public / Customer | JSON: `guest`, `usn`, `notes`, `slot`, `key` (idempotency), `items` (`{id: qty}`) | `url` (private ticket path) or `400`/`429` JSON `error` |
+| `/api/order/<reference>` | `GET` | Order owner (customer or guest session) | Path: opaque `reference` | `status`, `label`, `can_cancel`, `refreshed_at`, `history` |
+| `/order/<reference>/cancel` | `POST` | Order owner (when `Placed`) | Form: `csrf`, optional `next` | Cancels order, restores stock once, `303` redirect |
+| `/api/order/<reference>/cancel` | `POST` | Order owner (when `Placed`) | Header: `X-CSRF-Token` | JSON `{ status, label, can_cancel }` |
+| `/my-orders` | `GET` | Customer / Guest session | Query: `status` (`All`, `Placed`, `Preparing`, `Ready`, `Collected`, `Cancelled`) | Filtered HTML order history and counts |
+| `/account/<action>` | `GET`, `POST` | Public (`register` creates customer only) | Form: `csrf`, `username`, `password` (12–128 chars) | Rate-limited (`25/15m`), preserves cart & migrates guest orders |
+| `/admin` | `GET` | `admin` (`kitchen` redirects to `/admin/kitchen`) | Query: `range` (`today`, `7d`, `30d`, `custom`), `start`, `end` | Operations dashboard with charts + accessible tables |
+| `/api/admin/analytics` | `GET` | `admin` | Query: `range`, `start`, `end` | `range`, `range_label`, `summary` (incl. `avg_prep_minutes`, `median_prep_minutes`), `by_window`, `top_items`, `by_status` |
+| `/admin/kitchen` & `/api/admin/kitchen` | `GET` | `admin`, `kitchen` | Query: `date`, `status`, `token` | Grouped pickup `windows`, `due_soon`/`overdue`, `counts`, `refreshed_at` |
+| `/admin/orders/<id>/status` | `POST` | `admin`, `kitchen` | `csrf`, `status` (`Preparing`, `Ready`, `Collected`, `Cancelled`, `Rejected`) | Validated state transition + `audit_logs`; JSON (`fetch`) or `303` |
+| `/admin/menu`, `/admin/menu/new`, `/admin/menu/<id>` | `GET`, `POST` | `admin` | `name`, `description`, `category`, `dietary`, `price`, `prep`, `portion`, `serving_start`, `serving_end`, `stock`, `low_stock`, `image`, `available`, `special`, `archived` | Creates/updates menu item + inventory & audit logs |
+| `/admin/menu/<id>/toggle` | `POST` | `admin` | Form: `csrf` | Toggles `available` (sold out) and `303` redirects |
+| `/admin/capacity` | `GET`, `POST` | `admin` | `action=default` (`capacity`, `paused`) or `action=slot` (`starts`, `capacity`, `closed`) | Adjusts per-slot or default pickup capacity & open/closed state |

@@ -7,15 +7,20 @@
 <div class="shell menu-layout">
 <section aria-label="Browse food">
 <div class="filter-block" id="filters">
+<div class="category-pills" role="group" aria-label="Quick category filters">
+{% set selected_cat = request.args.get('category', '') %}
+<button type="button" class="cat-pill" data-cat-pill="" aria-pressed="{{ 'false' if selected_cat else 'true' }}">All</button>
+{% for category in categories %}<button type="button" class="cat-pill" data-cat-pill="{{ category.name }}" aria-pressed="{{ 'true' if selected_cat==category.name else 'false' }}">{{ category.name }}</button>{% endfor %}
+</div>
 <div class="filter-row"><label class="search">{{ icon('search',19) }}<span class="sr-only">Search menu</span><input id="food-search" type="search" placeholder="Search food or drinks"></label>
 <label><span class="sr-only">Sort by price</span><select id="food-sort"><option value="">Menu order</option><option value="asc">Price low to high</option><option value="desc">Price high to low</option></select></label></div>
-<div class="filter-row"><label><span class="sr-only">Food category</span><select id="food-category"><option value="">All categories</option>{% for category in categories %}<option {% if request.args.get('category')==category.name %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></label>
+<div class="filter-row"><label><span class="sr-only">Food category</span><select id="food-category"><option value="">All categories</option>{% for category in categories %}<option {% if selected_cat==category.name %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></label>
 <label class="check"><input id="food-veg" type="checkbox"> Vegetarian only</label><span class="result-count" id="food-count" aria-live="polite"></span></div>
 </div>
-<div class="food-grid" id="menu-grid">{% for item in items %}{{ food(item) }}{% endfor %}</div>
+<div class="food-grid" id="menu-grid">{% for item in items %}{{ food(item, eager=(loop.index <= 1)) }}{% endfor %}</div>
 <p class="empty" id="no-food" hidden>No items match. Try changing your search or filters.</p>
 </section>
-<aside class="panel cart-panel"><div class="panel-heading">{{ icon('cart',22) }}<h2>Your cart</h2></div><div data-cart-lines></div>
+<aside class="panel cart-panel" aria-label="Cart summary"><div class="panel-heading">{{ icon('cart',22) }}<h2>Your cart</h2></div><div data-cart-lines></div>
 <div class="totals"><span>Subtotal</span><strong data-cart-total>₹0</strong><span>Pickup fee</span><strong>₹0</strong><span>Total</span><strong data-cart-total>₹0</strong></div>
 <a class="button primary wide" href="/checkout">Go to checkout {{ icon('arrow',18) }}</a></aside>
 </div>

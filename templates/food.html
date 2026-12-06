@@ -1,16 +1,27 @@
 {% from 'icons.html' import icon %}
-{% macro food(item) %}
+{% macro food(item, eager=False) %}
 <article class="food-card" data-food data-name="{{ item.name }}" data-description="{{ item.description }}" data-category="{{ item.category }}" data-price="{{ item.price }}" data-dietary="{{ item.dietary }}">
-<div class="food-image"><img src="{{ item_image(item.image) }}" alt="{{ item.name if item.image != 'fallback.svg' else '' }}" width="480" height="320" loading="lazy">
-{% if not item.available or item.stock==0 %}<span class="photo-tag sold">Sold out</span>{% elif item.sold %}<span class="photo-tag">Popular</span>{% elif item.special %}<span class="photo-tag">Today’s special</span>{% endif %}
+<div class="food-image"><img src="{{ item_image(item.image) }}" alt="{{ item.name if item.image != 'fallback.svg' else '' }}" width="480" height="320" decoding="async"{% if not eager %} loading="lazy"{% endif %}>
+{% if not item.available or item.stock == 0 %}<span class="photo-tag sold">Sold out</span>{% elif item.sold %}<span class="photo-tag">Popular</span>{% elif item.special %}<span class="photo-tag">Today’s special</span>{% endif %}
 </div>
-<div class="food-body"><div class="food-meta"><span>{{ item.category }}</span><span class="diet">{{ icon('leaf',14) }}{{ item.dietary }}</span></div>
+<div class="food-body"><div class="food-meta"><span>{{ item.category }}</span><span class="diet"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19c8-2 13-6 14-14C10 4 4 9 5 19Zm0 0 8-8"/></svg>{{ item.dietary }}</span></div>
 <div class="food-title"><h3>{{ item.name }}</h3><strong>{{ item.price|money }}</strong></div>
 <p>{{ item.description }}</p>
+{% if item.portion or (item.serving_start and item.serving_end) or (item.available and item.stock and item.stock <= item.low_stock) %}
+<div class="food-specs">
+{% if item.portion %}<span class="food-portion">{{ item.portion }}</span>{% endif %}
+{% if item.serving_start and item.serving_end %}<span class="food-window"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> {{ item.serving_start }}–{{ item.serving_end }} IST</span>{% endif %}
+{% if item.available and item.stock and item.stock <= item.low_stock %}<span class="stock-cue">Only {{ item.stock }} left</span>{% endif %}
+</div>
+{% endif %}
 <div class="food-actions">
 {% if item.available and item.stock %}
+<div class="qty-stepper">
+<button class="qty-step" type="button" data-qty-dec aria-label="Decrease quantity of {{ item.name }}">−</button>
 <label class="quantity-label"><span class="sr-only">Quantity of {{ item.name }}</span><input type="number" value="1" min="1" max="{{ [20,item.stock]|min }}" inputmode="numeric" data-quantity></label>
-<button class="add-button" type="button" data-add="{{ item.id }}" aria-label="Add {{ item.name }} to cart">{{ icon('plus',15) }} Add</button>
+<button class="qty-step" type="button" data-qty-inc aria-label="Increase quantity of {{ item.name }}">+</button>
+</div>
+<button class="add-button" type="button" data-add="{{ item.id }}" aria-label="Add {{ item.name }} to cart"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg> <span data-add-label>Add</span></button>
 {% else %}
 <button class="add-button" type="button" disabled>Sold out</button>
 {% endif %}
@@ -19,9 +30,9 @@
 {% endmacro %}
 {% macro catalog(items) %}
 <div id="catalog" hidden>
-{% for item in items %}<span data-product="{{ item.id }}" data-name="{{ item.name }}" data-price="{{ item.price }}" data-stock="{{ item.stock if item.available else 0 }}" data-prep="{{ item.prep }}"></span>{% endfor %}
+{% for item in items %}<span data-product="{{ item.id }}" data-name="{{ item.name }}" data-price="{{ item.price }}" data-stock="{{ item.stock if item.available else 0 }}" data-prep="{{ item.prep }}" data-portion="{{ item.portion or '' }}" data-window-start="{{ item.serving_start or '' }}" data-window-end="{{ item.serving_end or '' }}"></span>{% endfor %}
 </div>
-<p id="cart-feedback" class="sr-only" role="status"></p>
+<p id="cart-feedback" class="sr-only" role="status" aria-live="polite"></p>
 {% endmacro %}
 {% macro mobile_cart() %}
 <a class="mobile-cart button primary" href="/checkout" data-mobile-cart hidden>{{ icon('cart',19) }} <span data-cart-count>0</span> items <strong data-cart-total>₹0</strong> {{ icon('arrow',18) }}</a>

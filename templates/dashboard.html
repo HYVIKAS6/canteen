@@ -1,23 +1,160 @@
 {% extends 'admin_base.html' %}
-{% from 'admin_parts.html' import status_badge, slot_table, popular_list %}
+{% from 'admin_parts.html' import status_badge, slot_table %}
 {% block title %}Operations dashboard • MIT BITE{% endblock %}
 {% block content %}
-<header class="admin-heading"><div><div class="eyebrow">CANTEEN OPERATIONS</div><h1>Dashboard</h1><p>Today’s order activity in India Standard Time.</p></div><a class="button primary" href="/admin/kitchen">Open kitchen board {{ icon('arrow',18) }}</a></header>
-<div class="metrics">
-<div class="panel metric"><span>Today’s orders</span><strong>{{ metrics.values()|sum(attribute='count') }}</strong></div>
-{% for title, statuses in [('Pending', ['Placed','Accepted']),('Preparing',['Preparing']),('Ready',['Ready']),('Completed',['Collected']),('Cancelled',['Cancelled']),('Rejected',['Rejected'])] %}
-<div class="panel metric"><span>{{ title }}</span><strong>{% set total=namespace(value=0) %}{% for status in statuses if status in metrics %}{% set total.value=total.value+metrics[status]['count'] %}{% endfor %}{{ total.value }}</strong></div>
-{% endfor %}
-<div class="panel metric"><span>Completed value</span><strong>{{ (metrics.Collected.value if 'Collected' in metrics else 0)|money }}</strong></div>
-</div>
-<section class="panel admin-section">
-<div class="panel-heading"><h2>Recent orders</h2></div>
-{% if recent %}<div class="table-scroll"><table><thead><tr><th>Token</th><th>Guest</th><th>Pickup (IST)</th><th>Status</th><th>Total</th></tr></thead>
-<tbody>{% for order in recent %}<tr><td><strong>{{ order.token }}</strong>{% if order.demo %} <small>Seeded demo</small>{% endif %}</td><td>{{ order.guest }}</td><td>{{ order.slot|pickup }}</td><td>{{ status_badge(order.status) }}</td><td>{{ order.total|money }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty">New orders will appear here.</p>{% endif %}
+<div id="analytics-root" data-analytics="{{ analytics|tojson|forceescape }}" data-analytics-api="/api/admin/analytics">
+<header class="admin-heading">
+  <div>
+    <div class="eyebrow">CANTEEN OPERATIONS</div>
+    <h1>Operations Dashboard</h1>
+    <p>Live service pulse and pickup analytics in IST · <span class="range-badge" data-analytics-range-label>{{ analytics.range_label }}</span></p>
+  </div>
+  <a class="button primary" href="{{ url_for('admin.kitchen') }}">Open kitchen board {{ icon('arrow', 18) }}</a>
+</header>
+
+<section class="panel admin-section analytics-toolbar">
+  <form id="analytics-filter-form" class="analytics-filter-form" method="get" action="{{ url_for('admin.dashboard') }}">
+    <div class="range-presets" role="group" aria-label="Quick date ranges">
+      {% for key, label in [('today', 'Today'), ('7d', 'Last 7 days'), ('30d', 'Last 30 days')] %}
+      <a class="button {{ 'primary' if analytics.range == key else 'secondary' }} button-sm" data-range-preset="{{ key }}" href="{{ url_for('admin.dashboard', range=key) }}">{{ label }}</a>
+      {% endfor %}
+    </div>
+    <div class="range-custom">
+      <input type="hidden" name="range" id="analytics-range-input" value="{{ analytics.range }}">
+      <label>From <input type="date" name="start" id="analytics-start" value="{{ analytics.start_date }}"></label>
+      <label>To <input type="date" name="end" id="analytics-end" value="{{ analytics.end_date }}"></label>
+      <button type="submit" class="button secondary button-sm">Apply custom</button>
+    </div>
+  </form>
 </section>
-<div class="admin-grid">
-<section class="panel"><h2>Low stock</h2>{% if low %}<ul class="data-list">{% for item in low %}<li><a href="{{ url_for('admin.edit_menu',item_id=item.id) }}">{{ item.name }}</a><strong>{{ item.stock }} left</strong></li>{% endfor %}</ul>{% else %}<p class="empty">No items are below their stock threshold.</p>{% endif %}</section>
-<section class="panel"><h2>Popular items</h2><p class="muted">Collected portions, including seeded demo orders.</p>{{ popular_list(popular) }}</section>
-<section class="panel"><h2>Pickup utilization</h2>{{ slot_table(slots,config) }}</section>
+
+<div class="metrics">
+  <div class="panel metric">
+    <span>Today’s orders</span>
+    <strong>{{ metrics.values()|sum(attribute='count') }}</strong>
+  </div>
+  {% for title, statuses in [('Pending', ['Placed', 'Accepted']), ('Preparing', ['Preparing']), ('Ready', ['Ready'])] %}
+  <div class="panel metric">
+    <span>{{ title }}</span>
+    <strong>{% set total = namespace(value=0) %}{% for status in statuses if status in metrics %}{% set total.value = total.value + metrics[status]['count'] %}{% endfor %}{{ total.value }}</strong>
+  </div>
+  {% endfor %}
+  <div class="panel metric">
+    <span>Orders in range</span>
+    <strong data-kpi="total_orders">{{ analytics.summary.total_orders }}</strong>
+  </div>
+  <div class="panel metric">
+    <span>Collected value</span>
+    <strong data-kpi="collected_value_label">{{ analytics.summary.collected_value_label }}</strong>
+  </div>
+  <div class="panel metric">
+    <span>Avg prep time</span>
+    <strong data-kpi="avg_prep">{{ '%.1f min'|format(analytics.summary.avg_prep_minutes) if analytics.summary.prep_samples > 0 and analytics.summary.avg_prep_minutes is not none else 'No samples yet' }}</strong>
+    <small data-kpi="prep_samples">{{ analytics.summary.prep_samples }} {{ 'sample' if analytics.summary.prep_samples == 1 else 'samples' }}</small>
+  </div>
+  <div class="panel metric">
+    <span>Median prep time</span>
+    <strong data-kpi="median_prep">{{ '%.1f min'|format(analytics.summary.median_prep_minutes) if analytics.summary.prep_samples > 0 and analytics.summary.median_prep_minutes is not none else 'No samples yet' }}</strong>
+    <small>Placed → Ready</small>
+  </div>
 </div>
+
+<div class="admin-grid admin-section">
+  <section class="panel chart-card">
+    <div class="panel-heading"><h2>Orders by Pickup Window</h2></div>
+    <div class="chart-box" data-chart="windows" role="img" aria-label="Orders by pickup window bar chart"></div>
+    <div class="table-scroll">
+      <table data-chart-table="windows">
+        <thead><tr><th>Pickup window (IST)</th><th>Orders</th><th>Collected value</th></tr></thead>
+        <tbody>
+          {% for row in analytics.by_window %}
+          <tr><td>{{ row.label }}</td><td>{{ row.orders }}</td><td>{{ row.value_label }}</td></tr>
+          {% else %}
+          <tr><td colspan="3" class="muted">No orders in this range.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel chart-card">
+    <div class="panel-heading"><h2>Most-Ordered Items</h2></div>
+    <div class="chart-box" data-chart="items" role="img" aria-label="Most-ordered items horizontal bar chart"></div>
+    <div class="table-scroll">
+      <table data-chart-table="items">
+        <thead><tr><th>Item</th><th>Category</th><th>Portions</th><th>Value</th></tr></thead>
+        <tbody>
+          {% for row in analytics.top_items %}
+          <tr><td>{{ row.name }}</td><td>{{ row.category }}</td><td>{{ row.portions }}</td><td>{{ row.value_label }}</td></tr>
+          {% else %}
+          <tr><td colspan="4" class="muted">No ordered items in this range.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<section class="panel admin-section">
+  <div class="panel-heading"><h2>Collected Value &amp; Order Status</h2></div>
+  <div class="table-scroll">
+    <table data-chart-table="statuses">
+      <thead><tr><th>Status</th><th>Orders</th></tr></thead>
+      <tbody>
+        {% for row in analytics.by_status %}
+        <tr><td>{{ row.label }}</td><td>{{ row.count }}</td></tr>
+        {% else %}
+        <tr><td colspan="2" class="muted">No orders in this range.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel admin-section">
+  <div class="panel-heading"><h2>Recent orders</h2></div>
+  {% if recent %}
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Token</th><th>Guest</th><th>Pickup (IST)</th><th>Status</th><th>Total</th></tr></thead>
+      <tbody>
+        {% for order in recent %}
+        <tr>
+          <td><strong>{{ order.token }}</strong>{% if order.demo %} <small>Seeded demo</small>{% endif %}</td>
+          <td>{{ order.guest }}</td>
+          <td>{{ order.slot|pickup }}</td>
+          <td>{{ status_badge(order.status) }}</td>
+          <td>{{ order.total|money }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">New orders will appear here.</p>
+  {% endif %}
+</section>
+
+<div class="admin-grid">
+  <section class="panel">
+    <h2>Low stock</h2>
+    {% if low %}
+    <ul class="data-list">
+      {% for item in low %}
+      <li><a href="{{ url_for('admin.edit_menu', item_id=item.id) }}">{{ item.name }}</a><strong>{{ item.stock }} left</strong></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">No items are below their stock threshold.</p>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Today’s pickup utilization</h2>
+    {{ slot_table(slots, config) }}
+  </section>
+</div>
+</div>
+{% endblock %}
+{% block admin_scripts %}
+<script defer src="{{ url_for('static', filename='js/charts.js') }}"></script>
 {% endblock %}

@@ -3,11 +3,40 @@
 {% block content %}
 <section class="shell ticket-wrap" data-receipt-key="{{ order.request_key }}">
 <article class="ticket">
-<div class="ticket-head"><span class="eyebrow">MIT BITE · PICKUP PASS</span>{{ icon('ticket',34) }}<h1>{{ order.token }}</h1><p>Show this token at the canteen counter.</p></div>
-<div class="ticket-body"><dl class="ticket-details"><div><dt>Pickup time (IST)</dt><dd>{{ order.slot|pickup }}</dd></div><div><dt>Order status</dt><dd>{{ labels.get(order.status,order.status) }}</dd></div><div><dt>Order reference</dt><dd>#{{ order.id }}</dd></div><div><dt>Payment</dt><dd>Pay at Canteen</dd></div></dl>
-<ul class="receipt-list">{% for item in items %}<li><span>{{ item.quantity }} × {{ item.name }}</span><strong>{{ (item.quantity*item.price)|money }}</strong></li>{% endfor %}</ul>
+<div class="ticket-head">
+<span class="eyebrow">MIT BITE · PICKUP PASS</span>
+{{ icon('ticket',34) }}
+<h1>{{ order.token }}</h1>
+<p>Show this token at the canteen counter.</p>
+<span class="ticket-pay-badge">Pay at Canteen</span>
+</div>
+<div class="ticket-body">
+<dl class="ticket-details">
+<div><dt>Pickup time (IST)</dt><dd>{{ order.slot|pickup }}</dd></div>
+<div><dt>Order status</dt><dd><span class="status-pill state-{{ order.status|lower }}">{{ labels.get(order.status,order.status) }}</span></dd></div>
+<div><dt>Order reference</dt><dd>#{{ order.id }}</dd></div>
+<div><dt>Payment</dt><dd>Pay at Canteen</dd></div>
+</dl>
+<ul class="receipt-list">
+{% for item in items %}
+<li>
+<span class="receipt-item-name">{{ item.name }} <small class="receipt-unit">{{ item.quantity }} × {{ item.price|money }}</small></span>
+<strong>{{ (item.quantity*item.price)|money }}</strong>
+</li>
+{% endfor %}
+</ul>
 <div class="receipt-total"><span>Total</span><strong>{{ order.total|money }}</strong></div>
-<div class="receipt-actions"><a class="button primary" href="{{ url_for('student.track',reference=order.reference) }}">Track order {{ icon('arrow',18) }}</a><button type="button" class="button secondary" data-print>Print receipt</button></div>
-</div></article>
+<div class="receipt-actions">
+<a class="button primary" href="{{ url_for('student.track',reference=order.reference) }}">Track order {{ icon('arrow',18) }}</a>
+<button type="button" class="button secondary" data-print>Print receipt</button>
+{% if order.status == 'Placed' %}
+<form class="inline-form" method="post" action="/order/{{ order.reference }}/cancel" data-confirm="Cancel order {{ order.token }}? Your items will be returned to canteen stock.">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<button type="submit" class="button danger-outline">Cancel order</button>
+</form>
+{% endif %}
+</div>
+</div>
+</article>
 </section>
 {% endblock %}

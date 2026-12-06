@@ -5,20 +5,27 @@
 {{ catalog(items) }}
 <section class="shell page-intro"><a class="text-link" href="/menu">← Back to menu</a><h1>Checkout</h1><p>Collect your order at {{ config.name }}.</p></section>
 <div class="shell checkout-layout">
-<form class="panel form-stack" id="checkout-form" data-key="{{ checkout_key }}">
+<form class="panel form-stack" id="checkout-form" data-key="{{ checkout_key }}" data-today="{{ date }}">
 <noscript><p>This form requires JavaScript to submit your desired quantities and pickup slot.</p></noscript>
 <h2>Pickup details</h2>{% if not session.get("customer") %}<a class="text-link" href="/account/login?next=checkout">Sign in to save this ticket to your account</a>{% endif %}
 <p class="muted">Use fictional details for this academic demonstration.</p>
+<div class="form-grid">
 <label>Student alias<input name="guest" maxlength="60" required placeholder="e.g. Demo Student"></label>
 <label>Sample USN<input name="usn" required minlength="4" maxlength="20" pattern="[A-Za-z0-9]{4,20}" placeholder="e.g. DEMO0001"></label>
-<label>Pickup date and time <small>Today or tomorrow · IST</small><select name="slot" id="pickup-slot" required disabled><option value="">Loading pickup times…</option></select></label>
-<p class="muted" id="pickup-note" role="status"></p>
+</div>
+<div class="pickup-section">
+<div class="pickup-head"><strong>Choose pickup slot</strong><small>Today or tomorrow · IST</small></div>
+<div id="window-conflict" class="conflict-alert" role="alert" hidden></div>
+<div id="pickup-timeline" class="pickup-timeline" role="radiogroup" aria-label="Pickup timeline"></div>
+<label class="slot-select-wrap"><span>Selected pickup time</span><select name="slot" id="pickup-slot" required disabled><option value="">Loading pickup times…</option></select></label>
+<p class="muted" id="pickup-note" role="status" aria-live="polite"></p>
+</div>
 <label>Order instructions <small>Optional</small><textarea name="notes" maxlength="250" rows="3" placeholder="Any requests for the kitchen?"></textarea></label>
-<div class="payment">{{ icon('pin',22) }}<div><strong>Pay at Canteen</strong><p>Pay when you collect your food.</p></div></div>
+<div class="payment">{{ icon('pin',22) }}<div><strong>Pay at Canteen</strong><p>Pay when you collect your food at the counter.</p></div></div>
 <p id="order-error" class="form-error" role="alert" hidden></p>
 <button class="button primary wide" type="submit" disabled>Place order {{ icon('arrow',18) }}</button>
 </form>
-<aside class="panel">
+<aside class="panel" id="order-summary" aria-label="Order summary">
 <div class="panel-heading">{{ icon('cart',22) }}<h2>Order summary</h2></div>
 <div data-cart-lines></div>
 <div class="totals"><span>Subtotal</span><strong data-cart-total>₹0</strong><span>Pickup fee</span><strong>₹0</strong><span>Total due at pickup</span><strong data-cart-total>₹0</strong></div>

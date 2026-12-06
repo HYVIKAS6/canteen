@@ -1,10 +1,16 @@
 {% extends 'base.html' %}
-{% block content %}<section class="shell ticket-wrap"><form class="panel form-stack" method="post">
+{% block title %}{{ 'Create account' if action=='register' else 'Student sign-in' }} • MIT BITE{% endblock %}
+{% block content %}
+<section class="shell ticket-wrap">
+<form class="panel form-stack" method="post">
+<div class="eyebrow">STUDENT ACCOUNT</div>
 <h1>{{ 'Create account' if action=='register' else 'Student sign-in' }}</h1>
 {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
 <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-<label>Demo username<input name="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" autocomplete="username"></label>
-<label>Password<input type="password" name="password" required minlength="12" maxlength="128" autocomplete="{{ 'new-password' if action=='register' else 'current-password' }}"></label>
+<label>Demo username<input name="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" autocomplete="username" placeholder="e.g. student_01"><small>3–32 letters, numbers, or underscores.</small></label>
+<label>Password<input type="password" name="password" required minlength="12" maxlength="128" autocomplete="{{ 'new-password' if action=='register' else 'current-password' }}"><small>Use 12–128 characters.</small></label>
 <button class="button primary">{{ 'Register' if action=='register' else 'Sign in' }}</button>
 <a class="text-link" href="{{ url_for('accounts.account',action='login' if action=='register' else 'register',next=request.args.get('next','')) }}">{{ 'Already registered? Sign in' if action=='register' else 'Create a student account' }}</a>
-</form></section>{% endblock %}
+</form>
+</section>
+{% endblock %}

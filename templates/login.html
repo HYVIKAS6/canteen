@@ -1,18 +1,24 @@
 {% extends 'base.html' %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">{% endblock %}
 {% block title %}Staff sign-in • MIT BITE{% endblock %}
 {% block body_class %}login-body{% endblock %}
 {% block header %}{% endblock %}
 {% block footer %}{% endblock %}
 {% block content %}
 <div class="shell login-wrap">
-<article class="panel login-panel">
-<a class="brand" href="/"><span class="brand-mark">{{ icon('brand',22) }}</span> MIT<span class="brand-accent">BITE</span></a>
-<h1>Staff sign-in</h1><p class="muted">Access canteen operations.</p>
-{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
-<form class="form-stack" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
-<label>Username<input name="username" required autocomplete="username" maxlength="64"></label>
-<label>Password<input type="password" name="password" required autocomplete="current-password" maxlength="128"></label>
-<button type="submit" class="button primary wide">Sign in {{ icon('arrow',18) }}</button>
-</form><a class="text-link" href="/">← Student portal</a>
-</article></div>
+  <article class="panel login-panel">
+    <a class="brand" href="{{ url_for('student.home') }}"><span class="brand-mark">{{ icon('brand', 22) }}</span> MIT<span class="brand-accent">BITE</span></a>
+    <h1>Staff sign-in</h1>
+    <p class="muted">Access canteen operations.</p>
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <form class="form-stack" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label>Username<input name="username" required autocomplete="username" maxlength="64"></label>
+      <label>Password<input type="password" name="password" required autocomplete="current-password" maxlength="128"></label>
+      <button type="submit" class="button primary wide">Sign in {{ icon('arrow', 18) }}</button>
+    </form>
+    <a class="text-link" href="{{ url_for('student.home') }}">← Student portal</a>
+  </article>
+</div>
 {% endblock %}
+{% block scripts %}{% endblock %}

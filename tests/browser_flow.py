@@ -22,7 +22,7 @@ def start_server(port):
     return server, thread
 
 
-with TemporaryDirectory() as directory:
+with TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     instance = Path(directory)
     password = token_hex(24)
     os.environ.update(MIT_BITE_INSTANCE=directory, MIT_BITE_SECRET=token_hex(32), MIT_BITE_SECURE_COOKIE='0')
@@ -68,6 +68,9 @@ with TemporaryDirectory() as directory:
         s.get_by_role('button',name='Register').click()
         expect(s).to_have_url(base+'/checkout')
         expect(s.locator('[data-cart-total]').last).to_have_text('₹105')
+        expect(s.locator('#pickup-timeline [role=radio]').first).to_be_visible()
+        s.locator('#pickup-timeline [role=radio]').first.focus()
+        s.keyboard.press('ArrowRight')
         s.locator('[name=guest]').fill('Demo Student')
         s.locator('[name=usn]').fill('DEMO0001')
         s.locator('#pickup-slot').select_option(index=1)
@@ -92,7 +95,11 @@ with TemporaryDirectory() as directory:
         expect(s.locator('#track-status')).to_have_text('Ready for Pickup',timeout=12000)
         a.screenshot(path=out/'admin-kitchen.png')
         a.goto(base+'/admin')
+        expect(a.locator('[data-chart="windows"] svg')).to_be_visible()
+        expect(a.locator('[data-chart="items"] svg')).to_be_visible()
         a.screenshot(path=out/'admin-dashboard.png')
+        a.goto(base+'/admin/capacity')
+        expect(a.locator('.capacity-table')).to_be_visible()
         with sqlite3.connect(instance/'canteen.sqlite3') as c:
             order=c.execute('SELECT total,status FROM orders WHERE token=?',(token,)).fetchone()
             assert order==(10500,'Ready'),order

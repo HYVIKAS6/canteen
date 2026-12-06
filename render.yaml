@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: mit-bite-canteen
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m flask --app run init-db && python -m flask --app run seed-demo && gunicorn --bind 0.0.0.0:$PORT --workers 2 --timeout 45 run:app
+    healthCheckPath: /menu
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: MIT_BITE_SECRET
+        generateValue: true
+      - key: MIT_BITE_SECURE_COOKIE
+        value: "1"
